@@ -181,9 +181,12 @@ export function checkCandidateConflicts(
         // 2. 📍 場地撞期
         for (const loc of candidate.locations) {
           const cleanLoc = loc.trim();
-          if (!cleanLoc || BROAD_VENUE_IGNORE.has(cleanLoc)) continue;
-          // 行車路線的起點「南埔營區」不視為單一會議室場地獨佔
-          if (cleanLoc === '南埔營區') continue;
+          const isBroadVenue =
+            BROAD_VENUE_IGNORE.has(cleanLoc) ||
+            /各連營舍|各連集合場|各連環境區域|各營舍/.test(cleanLoc);
+          if (!cleanLoc || isBroadVenue) continue;
+          // 行車路線的純營區大門起點不視為單一會議室場地獨佔
+          if (cleanLoc === '南埔營區' || cleanLoc === '南埔營區－二廠停車場（派車待命區）') continue;
 
           if (peer.locations.some((pl) => pl.trim() === cleanLoc)) {
             issues.push({
@@ -371,13 +374,9 @@ export function runItemSanityChecks(
     item.endTime >= '1200'
   ) {
     const externalPattern =
-      /復興北|大埔|內灣|彈庫|靶場|公園|車站|營外|餐廳(?!$|後方)|親水/;
+      /復興北|大埔|內灣|彈庫|靶場|公園|車站|營外|南美崙|親水/;
     const isExternal = item.locations.some(
-      (loc) =>
-        externalPattern.test(loc) &&
-        loc !== 'D餐廳' &&
-        loc !== 'A餐廳' &&
-        loc !== 'B餐廳後方'
+      (loc) => externalPattern.test(loc) && !/[ABD]餐廳/.test(loc)
     );
 
     if (isExternal) {

@@ -1,7 +1,7 @@
 import { DEFAULT_PERSONAL_DICTIONARY } from '../data/defaultSeeds';
 import type { ContactPerson, PersonalDictionary } from '../types/schedule';
 
-const DICT_STORAGE_KEY = 'daily_ops_personal_dict_v1';
+const DICT_STORAGE_KEY = 'daily_ops_personal_dict_v2';
 const listeners = new Set<() => void>();
 
 function notify(): void {

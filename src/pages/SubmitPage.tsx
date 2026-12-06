@@ -4,10 +4,13 @@ import 'dayjs/locale/zh-tw';
 import {
   BookMarked,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   History,
   Lock,
+  MessageSquareText,
   RotateCcw,
   Send,
 } from 'lucide-react';
@@ -19,7 +22,7 @@ import {
 } from '../components/ItemEditorModal';
 import { PersonalDictModal } from '../components/PersonalDictModal';
 import { ScheduleCard } from '../components/ScheduleCard';
-import { UNIT_LIST } from '../data/defaultSeeds';
+import { createDefaultScheduleDoc, UNIT_LIST } from '../data/defaultSeeds';
 import {
   deleteCustomScenarioSnippet,
   deleteScheduleItem,
@@ -40,7 +43,7 @@ import type {
   ScheduleItem,
 } from '../types/schedule';
 import { getItemInterval } from '../utils/conflictEngine';
-import { formatSingleItemToLine } from '../utils/lineFormatter';
+import { formatDailyScheduleToLine, formatSingleItemToLine } from '../utils/lineFormatter';
 
 dayjs.locale('zh-tw');
 
@@ -80,6 +83,9 @@ export const SubmitPage: React.FC = () => {
     copiedText: string;
   } | null>(null);
   const [copiedLockedText, setCopiedLockedText] = useState(false);
+  const [showLineRef, setShowLineRef] = useState(true);
+  const [lineRefOnlyVariable, setLineRefOnlyVariable] = useState(false);
+  const [copiedDayLineRef, setCopiedDayLineRef] = useState(false);
 
   useEffect(() => {
     return subscribeDateRangeSummaries(upcomingDates, setSummaries);
@@ -102,6 +108,19 @@ export const SubmitPage: React.FC = () => {
   }, [primaryDate]);
 
   const isLocked = dailyDoc?.status === 'locked';
+
+  const dayLineScheduleText = useMemo(() => {
+    const docToUse = dailyDoc || createDefaultScheduleDoc(primaryDate, 'open');
+    const itemsToShow = lineRefOnlyVariable
+      ? dayItems.filter((it) => !it.isRoutineBase)
+      : dayItems;
+    return formatDailyScheduleToLine(docToUse, itemsToShow, {
+      style: 'detailed',
+      includePhone: false,
+      compact: false,
+      markPending: true,
+    });
+  }, [dailyDoc, primaryDate, dayItems, lineRefOnlyVariable]);
 
   // 迷你時段佔用預覽條（顯示當日非固定底板之有效行程）
   const timelineBlocks = useMemo(() => {
@@ -395,6 +414,73 @@ export const SubmitPage: React.FC = () => {
                 </span>
               ))}
             </div>
+          )}
+        </div>
+
+        {/* 📱 目標日現有工管表 — LINE 訊息版全文對照（讓習慣看 LINE 訊息的同仁一眼看懂目前排程） */}
+        <div className="mt-3 rounded-2xl border-2 border-emerald-200 bg-emerald-50/50 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowLineRef((v) => !v)}
+              aria-expanded={showLineRef}
+              className="inline-flex min-h-[44px] items-center gap-2 text-left text-xs font-extrabold text-emerald-950 sm:text-sm"
+            >
+              <MessageSquareText className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+              <span>
+                📱 {dayjs(primaryDate).format('MM/DD(dd)')} 目前工管表（LINE 訊息版全文對照，含待審項目）
+              </span>
+              {showLineRef ? (
+                <ChevronUp className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+              )}
+            </button>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setLineRefOnlyVariable((v) => !v)}
+                className={`min-h-[38px] rounded-xl px-2.5 py-1 text-xs font-bold ${
+                  lineRefOnlyVariable
+                    ? 'bg-emerald-700 text-white'
+                    : 'bg-white text-slate-700 ring-1 ring-emerald-200'
+                }`}
+              >
+                {lineRefOnlyVariable ? '顯示完整全表' : '只看變動勤務'}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(dayLineScheduleText);
+                    setCopiedDayLineRef(true);
+                    setTimeout(() => setCopiedDayLineRef(false), 2000);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1 text-xs font-bold text-white hover:bg-emerald-700"
+              >
+                {copiedDayLineRef ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>已複製</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>複製當日 LINE 版</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {showLineRef && (
+            <pre className="mt-2.5 max-h-72 overflow-y-auto whitespace-pre-wrap rounded-xl border border-emerald-200 bg-white p-3.5 font-sans text-xs leading-relaxed text-slate-900 sm:text-sm">
+              {dayLineScheduleText}
+            </pre>
           )}
         </div>
       </section>

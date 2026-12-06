@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Camera,
+  Check,
   CheckCircle2,
   ClipboardPaste,
+  Copy,
   FileEdit,
+  MessageSquareText,
   Minus,
   Plus,
   ShieldAlert,
@@ -13,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CAMP_AREA_PREFIXES,
   CATEGORY_OPTIONS,
   COMPANY_UNITS,
   createDefaultGuardShiftGroup,
@@ -146,7 +150,10 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
 }) => {
   const [dict, setDict] = useState<PersonalDictionary>(() => getPersonalDictionary());
   const [showAllIcons, setShowAllIcons] = useState(false);
-  const [locGroupTab, setLocGroupTab] = useState<'駐地常用' | '基地與營外' | '個人詞庫'>('駐地常用');
+  const [locGroupTab, setLocGroupTab] = useState<
+    '南埔營區(精準點位)' | '各基地營區點位' | '營外地區(精準地標)' | '個人詞庫'
+  >('南埔營區(精準點位)');
+  const [locAreaPrefix, setLocAreaPrefix] = useState<string>('南埔營區');
   const [locBatchInput, setLocBatchInput] = useState('');
   const [vipCustomInput, setVipCustomInput] = useState('');
   const [namedUnitTarget, setNamedUnitTarget] = useState<string>('砲二連');
@@ -159,6 +166,9 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
   const [noteText, setNoteText] = useState('');
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteRaw, setPasteRaw] = useState('');
+  const [previewStyle, setPreviewStyle] = useState<'detailed' | 'classic'>('detailed');
+  const [previewIncludePhone, setPreviewIncludePhone] = useState(true);
+  const [copiedLivePreview, setCopiedLivePreview] = useState(false);
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [savedToast, setSavedToast] = useState('');
@@ -194,6 +204,16 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
     [existingDayItems, value.startTime, value.endTime, value.id]
   );
 
+  const liveLinePreviewText = useMemo(
+    () =>
+      formatSingleItemToLine(value, {
+        style: previewStyle,
+        includePhone: previewIncludePhone,
+        compact: false,
+      }),
+    [value, previewStyle, previewIncludePhone]
+  );
+
   const updateField = <K extends keyof ScheduleItem>(key: K, fieldVal: ScheduleItem[K]) => {
     if (formError) setFormError('');
     onChange({ ...value, [key]: fieldVal });
@@ -216,7 +236,6 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
     const raw = pasteRaw.trim();
     if (!raw) return;
 
-    // 若使用者貼上無分類符號的文字（例："0830-1100 採買公差\n➡️南美崙餐廳"），自動補 📋 供解析器拆解
     const firstLine = raw.split('\n')[0].trim();
     const normalizedText = /^\d{4}/.test(firstLine)
       ? `📋${raw}`
@@ -256,9 +275,13 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
     arr.includes(item) ? arr.filter((x) => x !== item) : [...arr, item];
 
   const handleAddLocationsBatch = () => {
-    const items = splitBatchTokens(locBatchInput);
-    if (!items.length) return;
-    const merged = Array.from(new Set([...value.locations, ...items]));
+    const rawTokens = splitBatchTokens(locBatchInput);
+    if (!rawTokens.length) return;
+    const formatted = rawTokens.map((t) => {
+      if (/營區|營外|應變中心/.test(t)) return t;
+      return `${locAreaPrefix}－${t}`;
+    });
+    const merged = Array.from(new Set([...value.locations, ...formatted]));
     updateField('locations', merged);
     setLocBatchInput('');
   };
@@ -300,11 +323,10 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
       plate: pv.plate,
       purpose: pv.purpose,
       custodianUnit: pv.custodianUnit,
-      custodianName: pv.custodianName,
-      custodianPhone: pv.custodianPhone,
-      operatingUnit: pv.custodianUnit,
+      operatingUnit: value.reporter?.unit || pv.custodianUnit,
       commander: '',
       driver: '',
+      note: pv.note,
     }));
     groups[0] = {
       ...groups[0],
@@ -322,13 +344,14 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
         ...groups[groupIndex].vehicles,
         {
           id: `ve-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          icon: '🚗',
+          icon: '🚛',
           plate: '',
-          purpose: '行政勤務',
+          purpose: '',
           custodianUnit: '營部連',
           operatingUnit: value.reporter?.unit || '營部連',
           commander: '',
           driver: '',
+          note: '',
         },
       ],
     };
@@ -591,10 +614,17 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
         </div>
       </section>
 
-      {/* 區塊 2：場地／行車路線與前置報到 */}
+      {/* 區塊 2：精準集合地點／行車路線與前置報到 */}
       <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm font-extrabold text-slate-900">2. 地點／行車路線與前置報到</span>
+          <div>
+            <span className="text-sm font-extrabold text-slate-900">
+              2. 📍 精準集合地點／行車路線與前置報到
+            </span>
+            <p className="text-xs text-slate-500">
+              營區廣大，請務必標明「XX營區／營外地區＋哪棟建築門口或集合區」，避免官兵找不到集合點
+            </p>
+          </div>
           <div className="inline-flex rounded-xl bg-slate-100 p-1">
             <button
               type="button"
@@ -617,9 +647,16 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
           </div>
         </div>
 
-        {/* 駐地／基地／個人詞庫快選 */}
+        {/* 駐地／各基地營區／營外地區／個人詞庫快選 */}
         <div className="flex flex-wrap gap-1.5 border-b border-slate-100 pb-2">
-          {(['駐地常用', '基地與營外', '個人詞庫'] as const).map((tabName) => (
+          {(
+            [
+              '南埔營區(精準點位)',
+              '各基地營區點位',
+              '營外地區(精準地標)',
+              '個人詞庫',
+            ] as const
+          ).map((tabName) => (
             <button
               key={tabName}
               type="button"
@@ -655,71 +692,116 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
           })}
         </div>
 
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <label htmlFor="loc-batch-input" className="visually-hidden">
-            自訂地點連打輸入
-          </label>
-          <input
-            id="loc-batch-input"
-            type="text"
-            value={locBatchInput}
-            onChange={(e) => setLocBatchInput(e.target.value)}
-            onBlur={handleAddLocationsBatch}
-            onKeyDown={(e) => {
-              if (isIMESafeEnter(e)) {
-                e.preventDefault();
-                handleAddLocationsBatch();
-              }
-            }}
-            placeholder="自訂地點或路線節點（支援頓號、分號連打後按 Enter）"
-            className="min-h-[44px] flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm"
-          />
-          <button
-            type="button"
-            onClick={handleAddLocationsBatch}
-            className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-slate-800 px-4 py-2 text-xs font-bold text-white hover:bg-slate-700"
-          >
-            加入地點
-          </button>
+        {/* 營區／營外地區 ＋ 詳細建築地標組裝器 */}
+        <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-extrabold text-emerald-950">
+              🎯 自訂精準地點（先選營區／營外，再填建築樓層或集合門口）：
+            </span>
+            {CAMP_AREA_PREFIXES.map((prefix) => (
+              <button
+                key={prefix}
+                type="button"
+                onClick={() => setLocAreaPrefix(prefix)}
+                className={`min-h-[36px] rounded-lg px-2.5 py-1 text-xs font-bold ${
+                  locAreaPrefix === prefix
+                    ? 'bg-emerald-700 text-white shadow-sm'
+                    : 'bg-white text-slate-700 ring-1 ring-slate-300'
+                }`}
+              >
+                {prefix}－
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <label htmlFor="loc-batch-input" className="visually-hidden">
+              精準集合地點細部說明
+            </label>
+            <input
+              id="loc-batch-input"
+              type="text"
+              value={locBatchInput}
+              onChange={(e) => setLocBatchInput(e.target.value)}
+              onBlur={handleAddLocationsBatch}
+              onKeyDown={(e) => {
+                if (isIMESafeEnter(e)) {
+                  e.preventDefault();
+                  handleAddLocationsBatch();
+                }
+              }}
+              placeholder={`將自動冠上「${locAreaPrefix}－」：請填寫明確位置（如：砲二連1樓中山室門口、彰化高鐵站東側臨停區）`}
+              className="min-h-[44px] flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+            />
+            <button
+              type="button"
+              onClick={handleAddLocationsBatch}
+              className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
+            >
+              組合加入精準地點
+            </button>
+          </div>
         </div>
 
         {value.locations.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            <span className="text-xs font-bold text-slate-500">已選順序：</span>
-            {value.locations.map((loc, idx) => (
-              <span
-                key={`${loc}-${idx}`}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-950 ring-1 ring-emerald-200"
-              >
-                <span>
-                  {value.routeMode === 'route' && idx > 0 ? `➡️ ${loc}` : loc}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    addStringItemToDict('locations', loc);
-                    toastDict(`已將「${loc}」存入常用地點詞庫`);
-                  }}
-                  aria-label={`將 ${loc} 存入個人詞庫`}
-                  className="text-amber-500 hover:text-amber-600"
-                >
-                  <Star className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateField(
-                      'locations',
-                      value.locations.filter((_, i) => i !== idx)
-                    )
-                  }
-                  aria-label={`移除地點 ${loc}`}
-                  className="text-slate-400 hover:text-red-600"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </span>
-            ))}
+          <div className="space-y-2 pt-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-bold text-slate-500">已選順序：</span>
+              {value.locations.map((loc, idx) => {
+                const lacksCampPrefix = !/營區|營外|應變中心/.test(loc);
+                return (
+                  <span
+                    key={`${loc}-${idx}`}
+                    className={`inline-flex min-h-[44px] flex-wrap items-center gap-1.5 rounded-xl px-3 py-1 text-xs font-bold ring-1 ${
+                      lacksCampPrefix
+                        ? 'bg-amber-50 text-amber-950 ring-amber-300'
+                        : 'bg-emerald-50 text-emerald-950 ring-emerald-200'
+                    }`}
+                  >
+                    <span>
+                      {value.routeMode === 'route' && idx > 0 ? `➡️ ${loc}` : loc}
+                    </span>
+                    {lacksCampPrefix && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = [...value.locations];
+                          next[idx] = `${locAreaPrefix}－${loc}`;
+                          updateField('locations', next);
+                        }}
+                        className="rounded bg-amber-200/80 px-1.5 py-0.5 text-[11px] font-extrabold text-amber-950 hover:bg-amber-300"
+                      >
+                        ＋補冠「{locAreaPrefix}－」
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addStringItemToDict('locations', loc);
+                        toastDict(`已將「${loc}」存入常用精準地點詞庫`);
+                      }}
+                      aria-label={`將 ${loc} 存入個人詞庫`}
+                      className="text-amber-500 hover:text-amber-600"
+                    >
+                      <Star className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateField(
+                          'locations',
+                          value.locations.filter((_, i) => i !== idx)
+                        )
+                      }
+                      aria-label={`移除地點 ${loc}`}
+                      className="text-slate-400 hover:text-red-600"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -727,7 +809,7 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
         <div className="border-t border-slate-100 pt-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-slate-700">
-              ⏰ 前置集合／報到提醒（選填，如 0720 危機庫房找陳嘉瑋報到）
+              ⏰ 前置集合／報到提醒（選填，如 0720 於「南埔營區－彈藥危機庫房鐵門前」向陳嘉瑋報到）
             </span>
             <button
               type="button"
@@ -774,8 +856,8 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
                   />
                   <input
                     type="text"
-                    aria-label="前置報到地點"
-                    placeholder="報到地點(如危機庫房)"
+                    aria-label="前置精準集合地點"
+                    placeholder="精準集合點(如:南埔營區－危機庫房鐵門前)"
                     value={pt.location || ''}
                     onChange={(e) => {
                       const next = [...value.preTimes];
@@ -1392,41 +1474,44 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
           </div>
         </div>
 
-        {/* 個人詞庫常用保管車一鍵帶入 */}
+        {/* 個人詞庫常用保管車一鍵帶入（僅帶入車號＋保管單位，當趟車長駕駛彈性選填） */}
         {dict.vehicles.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-semibold text-slate-500">常用車號快選：</span>
-            {dict.vehicles.map((dv) => (
-              <button
-                key={dv.plate}
-                type="button"
-                onClick={() => {
-                  const groups = [...ensureFirstVehicleGroup()];
-                  groups[0] = {
-                    ...groups[0],
-                    vehicles: [
-                      ...groups[0].vehicles,
-                      {
-                        id: `ve-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                        icon: dv.icon,
-                        plate: dv.plate,
-                        purpose: dv.purpose,
-                        custodianUnit: dv.custodianUnit,
-                        custodianName: dv.custodianName,
-                        custodianPhone: dv.custodianPhone,
-                        operatingUnit: value.reporter?.unit || dv.custodianUnit,
-                        commander: '',
-                        driver: '',
-                      },
-                    ],
-                  };
-                  updateField('vehicleGroups', groups);
-                }}
-                className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-bold text-slate-800 hover:bg-emerald-50"
-              >
-                {dv.icon} {dv.plate}（{dv.purpose}・{dv.custodianUnit}）
-              </button>
-            ))}
+            <span className="text-xs font-semibold text-slate-500">保管車號快選：</span>
+            {dict.vehicles.map((dv) => {
+              const extraLabel = [dv.purpose, dv.note].filter(Boolean).join('・');
+              return (
+                <button
+                  key={dv.plate}
+                  type="button"
+                  onClick={() => {
+                    const groups = [...ensureFirstVehicleGroup()];
+                    groups[0] = {
+                      ...groups[0],
+                      vehicles: [
+                        ...groups[0].vehicles,
+                        {
+                          id: `ve-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                          icon: dv.icon,
+                          plate: dv.plate,
+                          purpose: dv.purpose || '',
+                          custodianUnit: dv.custodianUnit,
+                          operatingUnit: value.reporter?.unit || dv.custodianUnit,
+                          commander: '',
+                          driver: '',
+                          note: dv.note || '',
+                        },
+                      ],
+                    };
+                    updateField('vehicleGroups', groups);
+                  }}
+                  className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-bold text-slate-800 hover:bg-emerald-50"
+                >
+                  {dv.icon} {dv.plate}｜{dv.custodianUnit}保管
+                  {extraLabel ? `（${extraLabel}）` : ''}
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -1446,7 +1531,7 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
                 handleQuickAddVehicles();
               }
             }}
-            placeholder="連打快填：軍3-24146 愛民打掃車 營部連 中士林大明 0933111222"
+            placeholder="連打快填：軍3-24146 營部連；軍3-24142 砲一連（只需車號＋保管單位，用途可選填）"
             className="min-h-[44px] flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm"
           />
           <button
@@ -1473,7 +1558,7 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
                   next[gIdx] = { ...vg, groupTitle: e.target.value };
                   updateField('vehicleGroups', next);
                 }}
-                placeholder="車隊分組標題（無分組可留空，例：成功彈庫繳實彈）"
+                placeholder="車隊分組標題（無分組可留空，例：營外地區－成功彈庫車隊）"
                 className="min-h-[44px] flex-1 rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold sm:text-sm"
               />
               <button
@@ -1507,7 +1592,7 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
                       className="min-h-[44px] rounded-lg border border-slate-300 px-2 text-sm sm:col-span-2"
                     >
                       <option value="🚗">🚗 輕型車</option>
-                      <option value="🚛">🚛 大貨/彈藥</option>
+                      <option value="🚛">🚛 大貨/中戰</option>
                     </select>
                     <input
                       type="text"
@@ -1519,8 +1604,8 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
                     />
                     <input
                       type="text"
-                      aria-label="派車用途"
-                      placeholder="用途(如採買車)"
+                      aria-label="派車任務用途(選填)"
+                      placeholder="當趟用途(選填,如採買車)"
                       value={v.purpose}
                       onChange={(e) => patchVehicle({ purpose: e.target.value })}
                       className="min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm sm:col-span-3"
@@ -1551,11 +1636,34 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
                     </select>
                   </div>
 
+                  {/* 當趟車長／駕駛彈性填寫 ＋ 常派人員一鍵點入 */}
+                  {dict.people.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 text-xs">
+                      <span className="text-slate-400">點選帶入當趟車長／駕駛：</span>
+                      {dict.people.slice(0, 6).map((p) => (
+                        <button
+                          key={p.rankName}
+                          type="button"
+                          onClick={() => {
+                            if (!v.commander) {
+                              patchVehicle({ commander: p.rankName, commanderPhone: p.phone });
+                            } else {
+                              patchVehicle({ driver: p.rankName, driverPhone: p.phone });
+                            }
+                          }}
+                          className="min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-semibold text-slate-700 hover:bg-emerald-50"
+                        >
+                          ＋{p.rankName}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
                     <input
                       type="text"
-                      aria-label="車長級職姓名與電話"
-                      placeholder="車長(可連打電話 如 上士陳智駿 0911223344)"
+                      aria-label="當趟車長級職姓名與電話"
+                      placeholder="當趟車長(選填，可連打電話)"
                       value={
                         v.commander
                           ? `${v.commander}${v.commanderPhone ? ` ${v.commanderPhone}` : ''}`
@@ -1569,12 +1677,12 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
                           : raw;
                         patchVehicle({ commander: name, commanderPhone: tel || v.commanderPhone });
                       }}
-                      className="min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm sm:col-span-5"
+                      className="min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm sm:col-span-4"
                     />
                     <input
                       type="text"
-                      aria-label="駕駛級職姓名與電話"
-                      placeholder="駕駛(可連打電話 如 中士趙緯襦 0928776655)"
+                      aria-label="當趟駕駛級職姓名與電話"
+                      placeholder="當趟駕駛(選填，可連打電話)"
                       value={
                         v.driver ? `${v.driver}${v.driverPhone ? ` ${v.driverPhone}` : ''}` : ''
                       }
@@ -1586,7 +1694,15 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
                           : raw;
                         patchVehicle({ driver: name, driverPhone: tel || v.driverPhone });
                       }}
-                      className="min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm sm:col-span-5"
+                      className="min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm sm:col-span-4"
+                    />
+                    <input
+                      type="text"
+                      aria-label="車輛彈性備註"
+                      placeholder="彈性備註(選填，如3.5T/第2梯)"
+                      value={v.note || ''}
+                      onChange={(e) => patchVehicle({ note: e.target.value })}
+                      className="min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm sm:col-span-2"
                     />
                     <div className="flex items-center justify-end gap-1 sm:col-span-2">
                       {v.plate && (
@@ -1596,14 +1712,13 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
                             upsertVehicleInDict({
                               plate: v.plate,
                               icon: v.icon,
-                              purpose: v.purpose,
+                              purpose: '',
                               custodianUnit: v.custodianUnit,
-                              custodianName: v.custodianName,
-                              custodianPhone: v.custodianPhone,
+                              note: v.note,
                             });
-                            toastDict(`已將車號 ${v.plate} 存入個人詞庫`);
+                            toastDict(`已將「${v.plate}（${v.custodianUnit}保管）」存入詞庫（不綁人名）`);
                           }}
-                          aria-label={`將車號 ${v.plate} 存入詞庫`}
+                          aria-label={`將車號 ${v.plate} 與保管單位存入詞庫`}
                           className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-amber-500 hover:bg-amber-50"
                         >
                           <Star className="h-4 w-4" aria-hidden="true" />
@@ -1972,6 +2087,73 @@ export const ItemEditorForm: React.FC<ItemEditorFormProps> = ({
             className="mt-2.5 w-full rounded-xl border border-indigo-300 bg-white p-3 font-mono text-sm text-slate-900"
           />
         )}
+      </section>
+
+      {/* 區塊 8：💬 行程表 LINE 訊息版即時預覽（讓習慣看 LINE 文字的官兵邊選邊核對） */}
+      <section className="space-y-2.5 rounded-2xl border-2 border-emerald-500/70 bg-[#0f172a] p-4 text-white shadow-elevated">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <MessageSquareText className="h-5 w-5 text-emerald-400" aria-hidden="true" />
+            <div>
+              <h2 className="text-sm font-extrabold text-white sm:text-base">
+                💬 行程表 LINE 訊息版即時預覽（所見即所得）
+              </h2>
+              <p className="text-xs text-slate-300">
+                上方點選的時間、精準地點、公差與車號，送出後在 LINE 工管表就會長這樣：
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg bg-slate-800 px-2.5 py-1 font-bold text-slate-200">
+              <input
+                type="checkbox"
+                checked={previewIncludePhone}
+                onChange={(e) => setPreviewIncludePhone(e.target.checked)}
+                className="h-3.5 w-3.5 accent-emerald-500"
+              />
+              <span>📞 含電話</span>
+            </label>
+            <button
+              type="button"
+              onClick={() =>
+                setPreviewStyle((s) => (s === 'detailed' ? 'classic' : 'detailed'))
+              }
+              className="min-h-[38px] rounded-lg bg-slate-800 px-2.5 py-1 font-bold text-emerald-300 hover:bg-slate-700"
+            >
+              {previewStyle === 'detailed' ? '切換傳統精簡版' : '切換標準詳細版'}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(liveLinePreviewText);
+                  setCopiedLivePreview(true);
+                  setTimeout(() => setCopiedLivePreview(false), 2000);
+                } catch {
+                  // ignore
+                }
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 font-bold text-white hover:bg-emerald-500"
+            >
+              {copiedLivePreview ? (
+                <>
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>已複製</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>複製此段 LINE 文字</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <pre className="whitespace-pre-wrap rounded-xl border border-slate-700 bg-white p-3.5 font-sans text-sm leading-relaxed text-slate-900">
+          {liveLinePreviewText}
+        </pre>
       </section>
 
       {/* 填報端撞期強制送出確認區 */}

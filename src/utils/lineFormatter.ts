@@ -8,6 +8,7 @@ export interface LineFormatOptions {
   style: 'detailed' | 'classic';
   includePhone: boolean;
   compact: boolean;
+  markPending?: boolean;
 }
 
 function formatTimeLabel(item: ScheduleItem): string {
@@ -40,12 +41,13 @@ function formatVehicleGroups(groups: VehicleGroup[], includePhone: boolean, styl
       if (!v.plate.trim()) continue;
       const cmdPhone = includePhone && v.commanderPhone ? `(${v.commanderPhone})` : '';
       const drvPhone = includePhone && v.driverPhone ? `(${v.driverPhone})` : '';
-      const custPhone = includePhone && v.custodianPhone ? `(${v.custodianPhone})` : '';
 
       const unitDiff =
         v.custodianUnit && v.operatingUnit && v.custodianUnit !== v.operatingUnit
-          ? `${v.custodianUnit}出車／${v.operatingUnit}執行`
-          : v.operatingUnit || v.custodianUnit;
+          ? `${v.custodianUnit}保管出車／${v.operatingUnit}執行`
+          : v.custodianUnit
+            ? `${v.custodianUnit}保管`
+            : v.operatingUnit;
 
       if (style === 'classic' || group.displayStyle === 'inline') {
         const segs = [
@@ -53,13 +55,14 @@ function formatVehicleGroups(groups: VehicleGroup[], includePhone: boolean, styl
           unitDiff ? `單位：${unitDiff}` : '',
           v.commander ? `車長：${v.commander}${cmdPhone}` : '',
           v.driver ? `駕駛：${v.driver}${drvPhone}` : '',
+          v.note?.trim() ? `備註：${v.note.trim()}` : '',
         ].filter(Boolean);
         lines.push(segs.join('｜'));
       } else {
-        const custDetail = v.custodianName ? `（保管人：${v.custodianName}${custPhone}）` : '';
-        lines.push(`${v.icon}車號：${v.plate}${v.purpose ? ` ${v.purpose}` : ''}`);
-        if (unitDiff || custDetail) {
-          lines.push(`  ▫️調派：${unitDiff}${custDetail}`);
+        const noteSuffix = v.note?.trim() ? `（${v.note.trim()}）` : '';
+        lines.push(`${v.icon}車號：${v.plate}${v.purpose ? ` ${v.purpose}` : ''}${noteSuffix}`);
+        if (unitDiff) {
+          lines.push(`  ▫️調派：${unitDiff}`);
         }
         const crewSegs = [
           v.commander ? `車長：${v.commander}${cmdPhone}` : '',
@@ -88,16 +91,18 @@ export function formatSingleItemToLine(
 
   const lines: string[] = [];
   const timePart = formatTimeLabel(item);
+  const pendingTag = options.markPending && item.reviewStatus === 'pending' ? '【⏳待審中】' : '';
+  const displayTitle = item.title.trim() || '（請於上方輸入任務名稱）';
   const locSep = item.routeMode === 'route' ? ' ➡️ ' : '、';
   const locText = item.locations.filter(Boolean).join(locSep);
 
   if (options.style === 'classic' && locText && item.routeMode === 'venue') {
-    lines.push(`${item.categoryIcon}${timePart} ${item.title}`);
+    lines.push(`${item.categoryIcon}${timePart} ${pendingTag}${displayTitle}`);
     lines.push(`➡️${locText}`);
   } else {
-    lines.push(`${item.categoryIcon}${timePart} ${item.title}`);
+    lines.push(`${item.categoryIcon}${timePart} ${pendingTag}${displayTitle}`);
     if (locText) {
-      lines.push(item.routeMode === 'route' ? `➡️路線：${locText}` : `➡️${locText}`);
+      lines.push(item.routeMode === 'route' ? `➡️路線：${locText}` : `➡️地點：${locText}`);
     }
   }
 
@@ -105,7 +110,7 @@ export function formatSingleItemToLine(
   for (const pt of item.preTimes) {
     const segs: string[] = [];
     if (pt.timeStr) segs.push(pt.timeStr);
-    if (pt.location) segs.push(`於${pt.location}`);
+    if (pt.location) segs.push(`於「${pt.location}」集合`);
     if (pt.reportTo) {
       const tel = options.includePhone && pt.phone ? `(${pt.phone})` : '';
       segs.push(`向${pt.reportTo}${tel}報到`);

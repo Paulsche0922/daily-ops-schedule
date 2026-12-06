@@ -35,6 +35,7 @@ export interface VehicleEntry {
   commanderPhone?: string;// 車長聯絡手機
   driver: string;         // 駕駛級職姓名
   driverPhone?: string;   // 駕駛聯絡手機
+  note?: string;          // 彈性備註（如：3.5T中戰／附尾門／隨車細節，不綁死保管人）
 }
 
 export interface VehicleGroup {
@@ -125,8 +126,9 @@ export interface PersonalDictionary {
   vehicles: {
     plate: string;
     icon: '🚗' | '🚛';
-    purpose: string;
-    custodianUnit: string;
+    purpose: string;        // 選填彈性用途或車型標籤（可留空）
+    custodianUnit: string;  // 保管單位（如：營部連、砲一連）
+    note?: string;          // 選填彈性備註（不強制填人名）
     custodianName?: string;
     custodianPhone?: string;
   }[];

@@ -431,35 +431,36 @@ export const ScheduleCard: React.FC<ScheduleCardProps> = ({
                                   </span>
                                 </>
                               ) : (
-                                <span className="rounded bg-slate-100 px-2 py-0.5 font-bold text-slate-700">
-                                  單位：{v.operatingUnit || v.custodianUnit}
+                                <span className="rounded bg-amber-50 px-2 py-0.5 font-bold text-amber-900 ring-1 ring-amber-200">
+                                  保管單位：{v.custodianUnit || v.operatingUnit}
                                 </span>
                               )}
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700">
-                            {v.commander && (
-                              <span className="inline-flex flex-wrap items-center gap-1.5">
-                                <strong>車長：</strong>
-                                <span>{v.commander}</span>
-                                <PhoneDialLink phone={v.commanderPhone} label={v.commander} />
-                              </span>
-                            )}
-                            {v.driver && (
-                              <span className="inline-flex flex-wrap items-center gap-1.5">
-                                <strong>駕駛：</strong>
-                                <span>{v.driver}</span>
-                                <PhoneDialLink phone={v.driverPhone} label={v.driver} />
-                              </span>
-                            )}
-                            {v.custodianName && (
-                              <span className="inline-flex flex-wrap items-center gap-1.5 text-slate-500">
-                                <span>保管人：{v.custodianName}</span>
-                                <PhoneDialLink phone={v.custodianPhone} label={v.custodianName} />
-                              </span>
-                            )}
-                          </div>
+                          {(v.commander || v.driver || v.note) && (
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700">
+                              {v.commander && (
+                                <span className="inline-flex flex-wrap items-center gap-1.5">
+                                  <strong>車長：</strong>
+                                  <span>{v.commander}</span>
+                                  <PhoneDialLink phone={v.commanderPhone} label={v.commander} />
+                                </span>
+                              )}
+                              {v.driver && (
+                                <span className="inline-flex flex-wrap items-center gap-1.5">
+                                  <strong>駕駛：</strong>
+                                  <span>{v.driver}</span>
+                                  <PhoneDialLink phone={v.driverPhone} label={v.driver} />
+                                </span>
+                              )}
+                              {v.note && (
+                                <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-600">
+                                  備註：{v.note}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -564,6 +565,22 @@ export const ScheduleCard: React.FC<ScheduleCardProps> = ({
                 {c.severity === 'error' ? '🚨' : '⚠️'} {c.title}：{c.detail}
               </div>
             ))}
+          </div>
+        )}
+
+        {/* 填報人模式下直接附帶「工管表 LINE 訊息版」文字預覽，方便官兵直覺核對 */}
+        {mode === 'reporter' && !item.rawTextOverride?.trim() && (
+          <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
+            <div className="mb-1 text-xs font-extrabold text-emerald-900">
+              💬 對應工管表 LINE 訊息版文字：
+            </div>
+            <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-800 sm:text-sm">
+              {formatSingleItemToLine(item, {
+                style: 'detailed',
+                includePhone: true,
+                compact: false,
+              })}
+            </pre>
           </div>
         )}
 

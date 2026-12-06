@@ -7,8 +7,7 @@ export interface ParsedVehicleQuickItem {
   icon: '🚗' | '🚛';
   purpose: string;
   custodianUnit: string;
-  custodianName?: string;
-  custodianPhone?: string;
+  note?: string;
 }
 
 const TW_MOBILE_REGEX = /(09\d{2})[-\s]?(\d{3})[-\s]?(\d{3})/;
@@ -103,14 +102,18 @@ export function splitAndParsePeople(input: string, defaultUnit?: string): Contac
 }
 
 /**
- * 車號快速連打解析
- * 例："軍3-24146 愛民打掃車 營部連 中士林大明 0933111222"
+ * 車號快速連打解析（只需車號＋保管單位即可，不強制綁定人名，亦保留選填用途／車型備註彈性）
+ * 例："軍3-24146 營部連；軍3-24142 砲一連" 或 "軍3-24188 營部連 3.5T中戰"
  */
-export function splitAndParseVehicles(input: string): ParsedVehicleQuickItem[] {
+export function splitAndParseVehicles(
+  input: string,
+  defaultCustodianUnit = '營部連',
+  defaultPurpose = ''
+): ParsedVehicleQuickItem[] {
   const tokens = splitBatchTokens(input);
   const results: ParsedVehicleQuickItem[] = [];
 
-  const heavyKeywords = ['彈藥', '打掃', '載運', '中戰', '大貨', '卡車', '油罐', '工程'];
+  const heavyKeywords = ['彈藥', '打掃', '載運', '中戰', '大貨', '卡車', '油罐', '工程', '3.5T', '10.5T'];
   const knownPurposes = [
     '彈藥車',
     '人員載運',
@@ -121,17 +124,12 @@ export function splitAndParseVehicles(input: string): ParsedVehicleQuickItem[] {
     '救護車',
     '督導車',
     '押運車',
+    '中戰',
+    '得利卡',
   ];
 
   for (const raw of tokens) {
     let working = raw;
-    let custodianPhone: string | undefined;
-
-    const phoneMatch = working.match(TW_MOBILE_REGEX);
-    if (phoneMatch) {
-      custodianPhone = `${phoneMatch[1]}-${phoneMatch[2]}-${phoneMatch[3]}`;
-      working = working.replace(phoneMatch[0], ' ').trim();
-    }
 
     const plateMatch = working.match(PLATE_REGEX);
     if (!plateMatch) continue;
@@ -139,7 +137,7 @@ export function splitAndParseVehicles(input: string): ParsedVehicleQuickItem[] {
     const plate = plateMatch[1].toUpperCase();
     working = working.replace(plateMatch[0], ' ').trim();
 
-    let custodianUnit = '營部連';
+    let custodianUnit = defaultCustodianUnit;
     for (const u of UNIT_LIST) {
       if (working.includes(u)) {
         custodianUnit = u;
@@ -148,7 +146,7 @@ export function splitAndParseVehicles(input: string): ParsedVehicleQuickItem[] {
       }
     }
 
-    let purpose = '';
+    let purpose = defaultPurpose;
     for (const kp of knownPurposes) {
       if (working.includes(kp)) {
         purpose = kp;
@@ -157,29 +155,27 @@ export function splitAndParseVehicles(input: string): ParsedVehicleQuickItem[] {
       }
     }
 
-    const remainingParts = working
-      .replace(/[｜|()（）]/g, ' ')
+    const extraTokens = working
+      .replace(/[｜|()（）保管單位：:]/g, ' ')
       .split(/\s+/)
       .map((s) => s.trim())
       .filter(Boolean);
 
-    if (!purpose && remainingParts.length > 0) {
-      purpose = remainingParts.shift() || '行政勤務';
-    }
-    if (!purpose) {
-      purpose = '行政勤務';
+    if (!purpose && extraTokens.length === 1) {
+      purpose = extraTokens.shift() || '';
     }
 
-    const custodianName = remainingParts.join('') || undefined;
-    const isHeavy = heavyKeywords.some((kw) => purpose.includes(kw)) || raw.includes('🚛');
+    const note = extraTokens.length > 0 ? extraTokens.join(' ') : undefined;
+    const isHeavy =
+      heavyKeywords.some((kw) => purpose.includes(kw) || (note && note.includes(kw))) ||
+      raw.includes('🚛');
 
     results.push({
       plate,
       icon: isHeavy ? '🚛' : '🚗',
       purpose,
       custodianUnit,
-      custodianName,
-      custodianPhone,
+      note,
     });
   }
 
