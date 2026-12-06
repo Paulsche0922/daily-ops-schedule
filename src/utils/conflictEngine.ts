@@ -324,10 +324,23 @@ export function runItemSanityChecks(
 ): ConflictIssue[] {
   const issues: ConflictIssue[] = [];
 
-  // 1. 有填車號但漏填車長或駕駛
+  // 1. 有填車號但漏填車長或駕駛 ＋ 嚴禁同車車長與駕駛重複同一人
   for (const vg of item.vehicleGroups) {
     for (const v of vg.vehicles) {
-      if (v.plate.trim() && (!v.commander.trim() || !v.driver.trim())) {
+      if (
+        v.commander.trim() &&
+        v.driver.trim() &&
+        normalizePersonKey(v.commander) === normalizePersonKey(v.driver)
+      ) {
+        issues.push({
+          id: `sanity-dup-crew-${item.id}-${v.id}`,
+          severity: 'error',
+          type: 'person_overlap',
+          title: `派車編組錯誤：${v.plate || '車輛'} 車長與駕駛重複（${v.commander}）`,
+          detail: `同一輛車不可由「${v.commander}」同時兼任車長與駕駛，請更換其中一員`,
+          targetItemId: item.id,
+        });
+      } else if (v.plate.trim() && (!v.commander.trim() || !v.driver.trim())) {
         const missing = [
           !v.commander.trim() ? '車長' : '',
           !v.driver.trim() ? '駕駛' : '',

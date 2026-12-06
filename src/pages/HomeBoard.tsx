@@ -24,7 +24,7 @@ import {
   type DaySummaryBadge,
 } from '../services/storageService';
 import type { DailyScheduleDoc, ScheduleItem } from '../types/schedule';
-import { formatDailyScheduleToLine } from '../utils/lineFormatter';
+import { formatDailyScheduleToLine, formatLocationsSmart } from '../utils/lineFormatter';
 
 dayjs.locale('zh-tw');
 
@@ -166,7 +166,10 @@ export const HomeBoard: React.FC = () => {
           .map((v) => ({
             itemTitle: it.title,
             time: it.isTBD ? '待定' : it.endTime ? `${it.startTime}-${it.endTime}` : it.startTime,
-            route: it.locations.join(it.routeMode === 'route' ? ' ➡️ ' : '、'),
+            route: formatLocationsSmart(
+              it.locations,
+              it.routeMode === 'route' ? ' ➡️ ' : '、'
+            ),
             groupTitle: vg.groupTitle,
             vehicle: v,
           }))
@@ -188,7 +191,14 @@ export const HomeBoard: React.FC = () => {
       for (const it of unitItems) {
         const timeStr = it.endTime ? `${it.startTime}-${it.endTime}` : it.startTime;
         lines.push(`\n${it.categoryIcon}${timeStr} ${it.title}`);
-        if (it.locations.length) lines.push(`  📍地點：${it.locations.join(' ➡️ ')}`);
+        if (it.locations.length) {
+          lines.push(
+            `  📍地點：${formatLocationsSmart(
+              it.locations,
+              it.routeMode === 'route' ? ' ➡️ ' : '、'
+            )}`
+          );
+        }
         for (const pt of it.preTimes) {
           lines.push(
             `  ⏰前置：${pt.timeStr} ${pt.location || ''} ${pt.reportTo ? `找${pt.reportTo}` : ''} ${pt.freeText}`

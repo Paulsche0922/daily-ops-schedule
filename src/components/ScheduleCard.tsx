@@ -22,7 +22,11 @@ import {
 } from 'lucide-react';
 import { CATEGORY_OPTIONS } from '../data/defaultSeeds';
 import type { ConflictIssue, ScheduleItem } from '../types/schedule';
-import { formatSingleItemToLine } from '../utils/lineFormatter';
+import {
+  formatLocationsSmart,
+  formatSingleItemToLine,
+  getSmartLocationLabels,
+} from '../utils/lineFormatter';
 import { ImageLightbox } from './ImageLightbox';
 
 interface ScheduleCardProps {
@@ -282,19 +286,19 @@ export const ScheduleCard: React.FC<ScheduleCardProps> = ({
           </pre>
         ) : (
           <div className="mt-3 space-y-2.5">
-            {/* 地點或行車路線 */}
+            {/* 地點或行車路線（同營區自動精簡不重複冠名） */}
             {item.locations.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-slate-800">
                 <MapPin className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
                 {item.routeMode === 'route' ? (
-                  <span>{item.locations.join(' ➡️ ')}</span>
+                  <span>{formatLocationsSmart(item.locations, ' ➡️ ')}</span>
                 ) : (
-                  item.locations.map((loc) => (
+                  getSmartLocationLabels(item.locations).map((locLabel, idx) => (
                     <span
-                      key={loc}
+                      key={`${locLabel}-${idx}`}
                       className="rounded-lg bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-900 ring-1 ring-emerald-200 sm:text-sm"
                     >
-                      {loc}
+                      {locLabel}
                     </span>
                   ))
                 )}

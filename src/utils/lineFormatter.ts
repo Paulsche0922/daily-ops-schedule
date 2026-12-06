@@ -11,6 +11,63 @@ export interface LineFormatOptions {
   markPending?: boolean;
 }
 
+const KNOWN_CAMP_PREFIX_RE =
+  /^(南埔營區|復興北營區|大埔營區|內灣營區|營外地區)\s*[－\-—:：]\s*(.+)$/;
+
+/**
+ * 拆解「營區／區域前綴」與「精準集合位置」
+ */
+export function splitCampPrefix(rawLoc: string): { prefix: string; spot: string } {
+  const trimmed = rawLoc.trim();
+  const match = trimmed.match(KNOWN_CAMP_PREFIX_RE);
+  if (!match) {
+    return { prefix: '', spot: trimmed };
+  }
+  return { prefix: match[1], spot: match[2].trim() };
+}
+
+/**
+ * 智慧精簡同營區連續地點：
+ * 若前一站已是「南埔營區－104營舍前集合場」，下一站同為南埔營區時自動輸出「大操場司令台前」，不重複冠「南埔營區－」！
+ * 若跨營區或前往營外地區（如「營外地區－成功彈庫」），則自動保留新區域前綴。
+ */
+export function formatLocationsSmart(locations: string[], separator: string): string {
+  let lastPrefix = '';
+  const formatted: string[] = [];
+
+  for (const raw of locations) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    const { prefix, spot } = splitCampPrefix(clean);
+    if (prefix && prefix === lastPrefix) {
+      formatted.push(spot);
+    } else {
+      formatted.push(prefix ? `${prefix}－${spot}` : spot);
+      lastPrefix = prefix;
+    }
+  }
+
+  return formatted.join(separator);
+}
+
+/**
+ * 拆分為智慧去重後的陣列（供畫面膠囊標籤使用）
+ */
+export function getSmartLocationLabels(locations: string[]): string[] {
+  let lastPrefix = '';
+  return locations
+    .map((raw) => raw.trim())
+    .filter(Boolean)
+    .map((clean) => {
+      const { prefix, spot } = splitCampPrefix(clean);
+      if (prefix && prefix === lastPrefix) {
+        return spot;
+      }
+      lastPrefix = prefix;
+      return prefix ? `${prefix}－${spot}` : spot;
+    });
+}
+
 function formatTimeLabel(item: ScheduleItem): string {
   if (item.isTBD || !item.startTime) return '時間待定';
   return item.endTime ? `${item.startTime}-${item.endTime}` : item.startTime;
@@ -92,9 +149,9 @@ export function formatSingleItemToLine(
   const lines: string[] = [];
   const timePart = formatTimeLabel(item);
   const pendingTag = options.markPending && item.reviewStatus === 'pending' ? '【⏳待審中】' : '';
-  const displayTitle = item.title.trim() || '（請於上方輸入任務名稱）';
+  const displayTitle = item.title.trim() || '（請於上方填入任務名稱）';
   const locSep = item.routeMode === 'route' ? ' ➡️ ' : '、';
-  const locText = item.locations.filter(Boolean).join(locSep);
+  const locText = formatLocationsSmart(item.locations, locSep);
 
   if (options.style === 'classic' && locText && item.routeMode === 'venue') {
     lines.push(`${item.categoryIcon}${timePart} ${pendingTag}${displayTitle}`);
@@ -106,11 +163,28 @@ export function formatSingleItemToLine(
     }
   }
 
+  // 判斷主行程是否全數位於同一營區，若是則前置報到同營區時亦不重複營區名
+  const mainPrefixes = Array.from(
+    new Set(
+      item.locations
+        .map((l) => splitCampPrefix(l).prefix)
+        .filter(Boolean)
+    )
+  );
+  const singleMainCamp = mainPrefixes.length === 1 ? mainPrefixes[0] : '';
+
   // 前置報到提醒
   for (const pt of item.preTimes) {
     const segs: string[] = [];
     if (pt.timeStr) segs.push(pt.timeStr);
-    if (pt.location) segs.push(`於「${pt.location}」集合`);
+    if (pt.location) {
+      const { prefix, spot } = splitCampPrefix(pt.location);
+      const ptLocDisplay =
+        prefix && singleMainCamp && prefix === singleMainCamp
+          ? spot
+          : pt.location.trim();
+      segs.push(`於「${ptLocDisplay}」集合`);
+    }
     if (pt.reportTo) {
       const tel = options.includePhone && pt.phone ? `(${pt.phone})` : '';
       segs.push(`向${pt.reportTo}${tel}報到`);
@@ -300,8 +374,8 @@ export function buildAmendmentBulletin(before: ScheduleItem, after: ScheduleItem
   if (before.title !== after.title) {
     diffs.push(`名稱調整為「${after.title}」`);
   }
-  const oldLoc = before.locations.join('、');
-  const newLoc = after.locations.join('、');
+  const oldLoc = formatLocationsSmart(before.locations, '、');
+  const newLoc = formatLocationsSmart(after.locations, '、');
   if (oldLoc !== newLoc && newLoc) {
     diffs.push(`地點改至「${newLoc}」`);
   }
