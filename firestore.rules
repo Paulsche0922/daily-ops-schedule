@@ -1,0 +1,306 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model & Architectural Context
+// ===============================================================
+//
+// Application: 每日工管表快選回報與審核綜整系統 (Daily Ops Schedule Web App)
+//
+// Authentication Model Note:
+//   This application intentionally operates WITHOUT Firebase Authentication
+//   (`request.auth` is `null` for mobile Safari / LINE in-app browser reporters,
+//   live board viewers, and PIN-gated coordinators). Access is therefore scoped
+//   strictly to the 4 known application paths below with schema, type, enum,
+//   and size bounds enforced on both `create` and `update`, while all other
+//   collections/paths are denied by default.
+//
+// Collection 1: schedules/{date}
+//   Document ID: YYYY-MM-DD
+//   Fields (DailyScheduleDoc):
+//     - date: string (optional on partial merge, matches YYYY-MM-DD)
+//     - status: string ('open' | 'locked')
+//     - dutyRoster: map (unitCommander, dutyOfficer strings)
+//     - commandPostRoster: map (commander, seniorOfficer, controller strings)
+//     - approvedAt: number | timestamp | null (optional)
+//     - createdAt: number | timestamp | null (optional)
+//     - updatedAt: number | timestamp (optional on partial merge)
+//
+// Collection 2: schedules/{date}/items/{itemId} (also read via collectionGroup('items'))
+//   Document ID: itemId (1..128 chars)
+//   Fields (ScheduleItem):
+//     - id: string (<= 128 chars)
+//     - date: string (YYYY-MM-DD, <= 20 chars)
+//     - reviewStatus: string ('pending' | 'approved' | 'rejected')
+//     - isEnabled: bool
+//     - isRoutineBase: bool
+//     - source: string (<= 50 chars, e.g. 'template' | 'admin' | 'submit_page' | 'line_import' | 'inherited')
+//     - reporter: map | null (optional: unit, name, phone, clientToken)
+//     - categoryIcon: string (<= 20 chars)
+//     - startTime: string (<= 20 chars)
+//     - endTime: string (<= 20 chars)
+//     - isTBD: bool
+//     - sortOrder: number
+//     - title: string (<= 500 chars)
+//     - routeMode: string ('venue' | 'route', <= 30 chars)
+//     - locations: list (<= 50 items)
+//     - preTimes: list (<= 50 items)
+//     - vips: list (<= 50 items)
+//     - host: map | null (optional)
+//     - convenor: map | null (optional)
+//     - manpower: map (<= 15 keys)
+//     - guardShifts: list (<= 30 items)
+//     - vehicleGroups: list (<= 30 items)
+//     - documents: list (<= 100 items)
+//     - tools: list (<= 100 items)
+//     - uniforms: list (<= 100 items)
+//     - extraNotes: list (<= 100 items)
+//     - attachmentImages: list (<= 20 items, compressed Base64 data URLs or URLs)
+//     - conflictAck: map | null (optional: acknowledged, reason)
+//     - rawTextOverride: string | null (optional, <= 20000 chars)
+//     - diagnosticWarnings: list | null (optional, <= 100 items)
+//     - createdAt: number | timestamp
+//     - updatedAt: number | timestamp
+//
+// Collection 3: settings/{docId}
+//   Document ID: docId (specifically 'config', 1..100 chars)
+//   Fields (AppSettingsConfig):
+//     - pinCode: string (<= 64 chars)
+//     - defaultCamp: string (optional, <= 200 chars)
+//     - createdAt: number | timestamp | null (optional)
+//     - updatedAt: number | timestamp
+//
+// Collection 4: templates/{tempId}
+//   Document ID: tempId (1..128 chars)
+//   Fields (Custom Scenario Template / ScenarioSnippet):
+//     - id: string (<= 128 chars)
+//     - name: string (<= 200 chars)
+//     - description: string (optional, <= 1000 chars)
+//     - icon: string (optional, <= 20 chars)
+//     - isCustom: bool (optional)
+//     - item: map (optional, <= 45 keys)
+//     - template: map (optional, <= 45 keys)
+//     - createdAt: number | timestamp
+//     - updatedAt: number | timestamp (optional)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        (isAuthenticated() && request.resource.data.uid == request.auth.uid);
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        !('uid' in resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    function isValidId(id, maxLen) {
+      return id is string && id.size() >= 1 && id.size() <= maxLen;
+    }
+
+    function isValidDateId(dateStr) {
+      return dateStr is string &&
+        dateStr.size() == 10 &&
+        dateStr.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is bool);
+    }
+
+    function isNumberValue(val) {
+      return val is int || val is float;
+    }
+
+    function isValidOptionalNumber(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        isNumberValue(data[field]);
+    }
+
+    function isValidOptionalTimeValue(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        (isNumberValue(data[field]) && data[field] >= 0) ||
+        (data[field] is timestamp);
+    }
+
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    function isValidOptionalMap(data, field, maxKeys) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is map && data[field].keys().size() <= maxKeys);
+    }
+
+    function isValidRosterMap(roster) {
+      return roster == null ||
+        (roster is map &&
+         roster.keys().size() <= 10 &&
+         isValidOptionalString(roster, 'unitCommander', 200) &&
+         isValidOptionalString(roster, 'dutyOfficer', 200) &&
+         isValidOptionalString(roster, 'commander', 200) &&
+         isValidOptionalString(roster, 'seniorOfficer', 200) &&
+         isValidOptionalString(roster, 'controller', 200));
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidDailySchedule(data, date) {
+      return isValidDateId(date) &&
+        data is map &&
+        data.keys().size() >= 1 &&
+        data.keys().size() <= 20 &&
+        (!('date' in data) || data.date == null || (data.date is string && data.date == date)) &&
+        (!('status' in data) || (data.status is string && data.status in ['open', 'locked'])) &&
+        (!('dutyRoster' in data) || isValidRosterMap(data.dutyRoster)) &&
+        (!('commandPostRoster' in data) || isValidRosterMap(data.commandPostRoster)) &&
+        isValidOptionalTimeValue(data, 'approvedAt') &&
+        isValidOptionalTimeValue(data, 'createdAt') &&
+        isValidOptionalTimeValue(data, 'updatedAt');
+    }
+
+    function isValidScheduleItem(data, date, itemId) {
+      return isValidDateId(date) &&
+        isValidId(itemId, 128) &&
+        data is map &&
+        data.keys().size() >= 1 &&
+        data.keys().size() <= 45 &&
+        isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'date', 20) &&
+        (!('reviewStatus' in data) || (data.reviewStatus is string && data.reviewStatus in ['pending', 'approved', 'rejected'])) &&
+        isValidOptionalBool(data, 'isEnabled') &&
+        isValidOptionalBool(data, 'isRoutineBase') &&
+        isValidOptionalString(data, 'source', 50) &&
+        isValidOptionalMap(data, 'reporter', 10) &&
+        isValidOptionalString(data, 'categoryIcon', 20) &&
+        isValidOptionalString(data, 'startTime', 20) &&
+        isValidOptionalString(data, 'endTime', 20) &&
+        isValidOptionalBool(data, 'isTBD') &&
+        isValidOptionalNumber(data, 'sortOrder') &&
+        isValidOptionalString(data, 'title', 500) &&
+        (!('routeMode' in data) || data.routeMode == null || (data.routeMode is string && data.routeMode.size() <= 30)) &&
+        isValidOptionalList(data, 'locations', 50) &&
+        isValidOptionalList(data, 'preTimes', 50) &&
+        isValidOptionalList(data, 'vips', 50) &&
+        isValidOptionalMap(data, 'host', 10) &&
+        isValidOptionalMap(data, 'convenor', 10) &&
+        isValidOptionalMap(data, 'manpower', 15) &&
+        isValidOptionalList(data, 'guardShifts', 30) &&
+        isValidOptionalList(data, 'vehicleGroups', 30) &&
+        isValidOptionalList(data, 'documents', 100) &&
+        isValidOptionalList(data, 'tools', 100) &&
+        isValidOptionalList(data, 'uniforms', 100) &&
+        isValidOptionalList(data, 'extraNotes', 100) &&
+        isValidOptionalList(data, 'attachmentImages', 20) &&
+        isValidOptionalMap(data, 'conflictAck', 10) &&
+        isValidOptionalString(data, 'rawTextOverride', 20000) &&
+        isValidOptionalList(data, 'diagnosticWarnings', 100) &&
+        isValidOptionalTimeValue(data, 'createdAt') &&
+        isValidOptionalTimeValue(data, 'updatedAt');
+    }
+
+    function isValidSettingsDoc(data, docId) {
+      return isValidId(docId, 100) &&
+        data is map &&
+        data.keys().size() >= 1 &&
+        data.keys().size() <= 30 &&
+        isValidOptionalString(data, 'pinCode', 64) &&
+        isValidOptionalString(data, 'defaultCamp', 200) &&
+        isValidOptionalTimeValue(data, 'createdAt') &&
+        isValidOptionalTimeValue(data, 'updatedAt');
+    }
+
+    function isValidTemplateDoc(data, tempId) {
+      return isValidId(tempId, 128) &&
+        data is map &&
+        data.keys().size() >= 1 &&
+        data.keys().size() <= 25 &&
+        isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'name', 200) &&
+        isValidOptionalString(data, 'description', 1000) &&
+        isValidOptionalString(data, 'icon', 20) &&
+        isValidOptionalBool(data, 'isCustom') &&
+        isValidOptionalMap(data, 'item', 45) &&
+        isValidOptionalMap(data, 'template', 45) &&
+        isValidOptionalTimeValue(data, 'createdAt') &&
+        isValidOptionalTimeValue(data, 'updatedAt');
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Daily Schedule Header Documents: /schedules/{date}
+    match /schedules/{date} {
+      allow read: if true;
+      allow create: if isValidDailySchedule(request.resource.data, date);
+      allow update: if isValidDailySchedule(request.resource.data, date);
+      allow delete: if isValidDateId(date);
+
+      // 2. Daily Schedule Items Subcollection: /schedules/{date}/items/{itemId}
+      match /items/{itemId} {
+        allow read: if true;
+        allow create: if isValidScheduleItem(request.resource.data, date, itemId);
+        allow update: if isValidScheduleItem(request.resource.data, date, itemId);
+        allow delete: if isValidDateId(date) && isValidId(itemId, 128);
+      }
+    }
+
+    // CollectionGroup Read Support: enables `collectionGroup(db, 'items')` for HistorySearchModal
+    match /{path=**}/items/{itemId} {
+      allow read: if true;
+    }
+
+    // 3. System Settings (e.g., settings/config for coordinator PIN & camp defaults)
+    match /settings/{docId} {
+      allow read: if true;
+      allow create: if isValidSettingsDoc(request.resource.data, docId);
+      allow update: if isValidSettingsDoc(request.resource.data, docId);
+      allow delete: if isValidId(docId, 100);
+    }
+
+    // 4. Custom Scenario Templates: /templates/{tempId}
+    match /templates/{tempId} {
+      allow read: if true;
+      allow create: if isValidTemplateDoc(request.resource.data, tempId);
+      allow update: if isValidTemplateDoc(request.resource.data, tempId);
+      allow delete: if isValidId(tempId, 128);
+    }
+
+    // Default Deny Fallback: block all other unknown root collections and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

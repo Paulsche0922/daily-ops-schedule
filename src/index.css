@@ -1,0 +1,106 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --target-size: 44px;
+    color-scheme: light;
+  }
+
+  html {
+    font-family: "Noto Sans TC", system-ui, -apple-system, BlinkMacSystemFont, "Microsoft JhengHei", sans-serif;
+    scroll-behavior: smooth;
+    scroll-padding-top: 5rem;
+    scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    overflow-wrap: break-word;
+    background-color: #f8fafc;
+    color: #0f172a;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+
+  p, li {
+    text-wrap: pretty;
+  }
+
+  img, video {
+    max-inline-size: 100%;
+    block-size: auto;
+  }
+
+  :where(a, code) {
+    overflow-wrap: anywhere;
+  }
+
+  /* Prevent iOS Safari zoom on form inputs & enforce >= 44px tap height */
+  :where(input:not([type="checkbox"], [type="radio"]), select, textarea) {
+    font: inherit;
+    font-size: max(1rem, 1em);
+    min-block-size: 44px;
+  }
+
+  :where(button, [role="button"]) {
+    min-block-size: 44px;
+  }
+
+  :where(a:any-link, button, input, select, textarea):focus-visible {
+    outline: 2.5px solid #059669;
+    outline-offset: 2px;
+  }
+
+  /* Native modal <dialog> scroll containment & backdrop styling */
+  dialog:modal {
+    overscroll-behavior: contain;
+    max-width: min(56rem, calc(100vw - 1rem));
+    max-height: calc(100dvh - 1.5rem);
+    border: 0;
+    padding: 0;
+    border-radius: 1rem;
+    background: #ffffff;
+    color: #0f172a;
+    box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.28);
+  }
+
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background-color: rgba(15, 23, 42, 0.56);
+    backdrop-filter: blur(3px);
+  }
+}
+
+/* Accessible visually-hidden utility */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Safe area bottom padding for fixed mobile bottom nav */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+}
+
+/* Hide scrollbars cleanly on horizontal chip rails while keeping keyboard/touch scroll */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
