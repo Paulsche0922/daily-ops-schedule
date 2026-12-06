@@ -2,8 +2,9 @@
 
 專為部隊與大型團隊排程設計的 **Mobile-First 每日工管表快選回報、五維度即時衝突雷達、LINE 長文智慧解析與 7 日滾動審核綜整系統**。
 
-- 🌐 **GitHub Pages 線上版**：https://paulsche0922.github.io/daily-ops-schedule/
-- 🔐 **預設綜整人驗證 PIN 碼**：`8888`（可於綜整台右上角修改並同步雲端）
+- 🚀 **Firebase Hosting 正式主站**：https://daily-ops-schedule-tw.web.app
+- 🌐 **GitHub Pages 同步鏡像站**：https://paulsche0922.github.io/daily-ops-schedule/
+- 🔐 **預設綜整人驗證 PIN 碼**：`8888`（可於綜整台右上角修改並同步雲端 Firestore）
 
 ## 核心功能亮點
 
