@@ -1,5 +1,5 @@
 import { DEFAULT_PERSONAL_DICTIONARY } from '../data/defaultSeeds';
-import type { ContactPerson, PersonalDictionary } from '../types/schedule';
+import type { ContactPerson, PersonalDictionary, SavedItemTemplate } from '../types/schedule';
 
 const DICT_STORAGE_KEY = 'daily_ops_personal_dict_v2';
 const listeners = new Set<() => void>();
@@ -25,6 +25,7 @@ export function getPersonalDictionary(): PersonalDictionary {
       materialsAndRules: Array.isArray(parsed.materialsAndRules)
         ? parsed.materialsAndRules
         : DEFAULT_PERSONAL_DICTIONARY.materialsAndRules,
+      savedItems: Array.isArray(parsed.savedItems) ? parsed.savedItems : DEFAULT_PERSONAL_DICTIONARY.savedItems || [],
     };
   } catch {
     return DEFAULT_PERSONAL_DICTIONARY;
@@ -154,6 +155,7 @@ export function importDictionaryBackupCode(code: string, merge = true): boolean 
         locations: Array.isArray(incoming.locations) ? incoming.locations : [],
         uniforms: Array.isArray(incoming.uniforms) ? incoming.uniforms : [],
         materialsAndRules: Array.isArray(incoming.materialsAndRules) ? incoming.materialsAndRules : [],
+        savedItems: Array.isArray(incoming.savedItems) ? incoming.savedItems : [],
       });
       return true;
     }
@@ -169,9 +171,34 @@ export function importDictionaryBackupCode(code: string, merge = true): boolean 
     merged.locations = mergeUnique(current.locations, incoming.locations);
     merged.uniforms = mergeUnique(current.uniforms, incoming.uniforms);
     merged.materialsAndRules = mergeUnique(current.materialsAndRules, incoming.materialsAndRules);
+    const savedMap = new Map<string, SavedItemTemplate>();
+    for (const t of [...(current.savedItems || []), ...(incoming.savedItems || [])]) {
+      if (t?.id) savedMap.set(t.id, t);
+    }
+    merged.savedItems = Array.from(savedMap.values());
     savePersonalDictionary(merged);
     return true;
   } catch {
     return false;
   }
+}
+
+/** ⭐ 常用行程：新增或覆寫（同名覆寫） */
+export function upsertSavedItem(template: SavedItemTemplate): void {
+  const dict = getPersonalDictionary();
+  const list = dict.savedItems ? [...dict.savedItems] : [];
+  const idx = list.findIndex((t) => t.id === template.id || t.name === template.name);
+  if (idx >= 0) {
+    list[idx] = { ...template, id: list[idx].id };
+  } else {
+    list.unshift(template);
+  }
+  dict.savedItems = list;
+  savePersonalDictionary(dict);
+}
+
+export function removeSavedItem(id: string): void {
+  const dict = getPersonalDictionary();
+  dict.savedItems = (dict.savedItems || []).filter((t) => t.id !== id);
+  savePersonalDictionary(dict);
 }

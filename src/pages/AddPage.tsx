@@ -1,0 +1,131 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import dayjs from 'dayjs';
+import 'dayjs/locale/zh-tw';
+import { CalendarCheck2 } from 'lucide-react';
+import { UnifiedEditorForm } from '../components/UnifiedEditor';
+import { subscribeDailySchedule, upsertScheduleItem } from '../services/storageService';
+import type { ScheduleItem } from '../types/schedule';
+import { copyText } from '../utils/clipboard';
+import { formatSingleItemToLine } from '../utils/lineFormatter';
+import { createBlankUnifiedItem, sortByTime } from '../utils/unified';
+
+dayjs.locale('zh-tw');
+
+interface AddPageProps {
+  onGoBoard: (date: string) => void;
+}
+
+export const AddPage: React.FC<AddPageProps> = ({ onGoBoard }) => {
+  const dates = useMemo(() => {
+    const arr: string[] = [];
+    for (let i = 0; i <= 6; i += 1) arr.push(dayjs().add(i, 'day').format('YYYY-MM-DD'));
+    return arr;
+  }, []);
+  const [date, setDate] = useState(dates[1]);
+  const [draft, setDraft] = useState<ScheduleItem>(() => createBlankUnifiedItem(dates[1]));
+  const [dayItems, setDayItems] = useState<ScheduleItem[]>([]);
+  const [done, setDone] = useState<{ title: string; text: string; copied: boolean } | null>(null);
+
+  useEffect(() => subscribeDailySchedule(date, (_d, list) => setDayItems(list)), [date]);
+  useEffect(() => setDraft((prev) => ({ ...prev, date })), [date]);
+
+  const activeCount = sortByTime(dayItems.filter((it) => it.isEnabled && it.reviewStatus !== 'rejected')).length;
+
+  return (
+    <div className="space-y-3 pb-48 md:pb-24">
+      <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
+        <div>
+          <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">➕ 新增行程／會議</h1>
+          <p className="text-sm text-slate-600">
+            依序填 8 個欄位，儲存後<strong>直接上表</strong>（不用等審核），並自動依時間排序、複製 LINE 文字。
+          </p>
+        </div>
+        <fieldset>
+          <legend className="mb-1.5 text-sm font-extrabold text-slate-900">日期</legend>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {dates.map((d, i) => {
+              const sel = d === date;
+              return (
+                <label
+                  key={d}
+                  className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-xl border px-3 text-sm font-bold ${
+                    sel ? 'border-emerald-700 bg-emerald-600 text-white' : 'border-slate-300 bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="add-date"
+                    checked={sel}
+                    onChange={() => setDate(d)}
+                    className="visually-hidden"
+                  />
+                  {dayjs(d).format('MM/DD(dd)')}
+                  {i === 0 && <span className="text-xs opacity-80">今日</span>}
+                  {i === 1 && <span className="text-xs opacity-80">明日</span>}
+                </label>
+              );
+            })}
+            <label htmlFor="add-date-other" className="visually-hidden">
+              其他日期
+            </label>
+            <input
+              id="add-date-other"
+              type="date"
+              value={date}
+              onChange={(e) => e.target.value && setDate(e.target.value)}
+              className="min-h-[44px] rounded-xl border border-slate-400 px-2 font-mono text-base"
+            />
+          </div>
+          <p className="mt-1.5 text-xs text-slate-500">
+            {dayjs(date).format('MM/DD')} 目前已有 {activeCount} 項，撞期會在下方即時提醒。
+          </p>
+        </fieldset>
+      </section>
+
+      {done && (
+        <section role="status" className="space-y-2 rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-4">
+          <p className="font-extrabold text-emerald-950">
+            ✅ 「{done.title}」已上表{done.copied ? '，LINE 文字已複製，可直接貼上' : ''}
+          </p>
+          <pre className="whitespace-pre-wrap rounded-xl border border-emerald-200 bg-white p-3 font-sans text-sm text-slate-900">
+            {done.text}
+          </pre>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => onGoBoard(date)}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white"
+            >
+              <CalendarCheck2 className="h-4 w-4" aria-hidden="true" />
+              看 {dayjs(date).format('MM/DD')} 工管表
+            </button>
+            <button
+              type="button"
+              onClick={() => setDone(null)}
+              className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700"
+            >
+              繼續新增
+            </button>
+          </div>
+        </section>
+      )}
+
+      <UnifiedEditorForm
+        value={draft}
+        onChange={setDraft}
+        dayItems={dayItems}
+        submitLabel="🚀 儲存上表並複製 LINE"
+        onSubmit={async (f) => {
+          const now = Date.now();
+          const payload: ScheduleItem = { ...f, date, source: 'submit_page', createdAt: now, updatedAt: now };
+          await upsertScheduleItem(payload);
+          const text = formatSingleItemToLine(payload, { includePhone: true, compact: false });
+          const copied = await copyText(text);
+          setDone({ title: payload.title, text, copied });
+          setDraft(createBlankUnifiedItem(date, payload.kind));
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
+    </div>
+  );
+};

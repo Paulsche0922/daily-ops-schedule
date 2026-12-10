@@ -1011,6 +1011,61 @@ export const DEFAULT_PERSONAL_DICTIONARY: PersonalDictionary = {
     '貝殼桌*1張(砲二連)',
     '注意行車安全並於返營後向戰情室回報',
   ],
+  savedItems: [
+    {
+      id: 'saved-default-meeting',
+      name: '營務會報',
+      createdAt: 0,
+      item: {
+        kind: 'meeting',
+        categoryIcon: '📌',
+        title: '營務會報',
+        startTime: '0830',
+        durationMinutes: 60,
+        locations: ['南埔營區－101會議室（營部大樓1樓東側）'],
+        host: { rankName: '營長' },
+        attendees: ['副營長', '營輔導長', '各連連長', '各連士官長'],
+        carryItems: ['會議簽到簿', '個人隨身筆記'],
+        needVehicle: false,
+      },
+    },
+    {
+      id: 'saved-default-ammo',
+      name: '成功彈庫繳彈',
+      createdAt: 0,
+      item: {
+        kind: 'task',
+        categoryIcon: '📋',
+        title: '成功彈庫繳彈作業',
+        startTime: '0900',
+        durationMinutes: 150,
+        routeMode: 'route',
+        locations: ['南埔營區－彈藥危機庫房前', '營外地區－成功彈庫（大門安檢哨前集合）'],
+        attendees: ['營部連2員'],
+        carryItems: ['械彈清點簿', '派車單及車歷簿'],
+        needVehicle: true,
+        vehicleGroups: [
+          {
+            id: 'vg-main',
+            groupTitle: '',
+            displayStyle: 'inline',
+            vehicles: [
+              {
+                id: 'veh-default-1',
+                icon: '🚛',
+                plate: '軍3-24146',
+                purpose: '',
+                custodianUnit: '營部連',
+                operatingUnit: '營部連',
+                commander: '',
+                driver: '',
+              },
+            ],
+          },
+        ],
+      },
+    },
+  ],
 };
 
 export function createDefaultScheduleDoc(date: string, status: 'open' | 'locked' = 'open'): DailyScheduleDoc {

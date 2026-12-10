@@ -1,11 +1,20 @@
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-tw';
-import type { DailyScheduleDoc, ScheduleItem, VehicleGroup } from '../types/schedule';
+import type { DailyScheduleDoc, ScheduleItem } from '../types/schedule';
+import {
+  KIND_META,
+  SECTION_META,
+  kindOf,
+  sectionOf,
+  sortByTime,
+  toUnified,
+  type DaySection,
+} from './unified';
 
 dayjs.locale('zh-tw');
 
 export interface LineFormatOptions {
-  style: 'detailed' | 'classic';
+  style?: 'detailed' | 'classic';
   includePhone: boolean;
   compact: boolean;
   markPending?: boolean;
@@ -68,240 +77,81 @@ export function getSmartLocationLabels(locations: string[]): string[] {
     });
 }
 
-function formatTimeLabel(item: ScheduleItem): string {
-  if (item.isTBD || !item.startTime) return '時間待定';
-  return item.endTime ? `${item.startTime}-${item.endTime}` : item.startTime;
-}
-
-function formatPerson(
-  rankName: string,
-  phone?: string,
-  includePhone = false,
-  rolePrefix = '',
-  isVIP = false
-): string {
-  const star = isVIP ? '🌟' : '';
-  const tel = includePhone && phone ? `（📞${phone}）` : '';
-  return `${rolePrefix}${star}${rankName}${tel}`;
-}
-
-function formatVehicleGroups(groups: VehicleGroup[], includePhone: boolean, style: 'detailed' | 'classic'): string[] {
-  const lines: string[] = [];
-
-  for (const group of groups) {
-    if (!group.vehicles.length) continue;
-    if (group.groupTitle.trim()) {
-      lines.push(`🔸${group.groupTitle.trim()}`);
-    }
-
-    for (const v of group.vehicles) {
-      if (!v.plate.trim()) continue;
-      const cmdPhone = includePhone && v.commanderPhone ? `(${v.commanderPhone})` : '';
-      const drvPhone = includePhone && v.driverPhone ? `(${v.driverPhone})` : '';
-
-      const unitDiff =
-        v.custodianUnit && v.operatingUnit && v.custodianUnit !== v.operatingUnit
-          ? `${v.custodianUnit}保管出車／${v.operatingUnit}執行`
-          : v.custodianUnit
-            ? `${v.custodianUnit}保管`
-            : v.operatingUnit;
-
-      if (style === 'classic' || group.displayStyle === 'inline') {
-        const segs = [
-          `${v.icon}${v.plate}${v.purpose ? `（${v.purpose}）` : ''}`,
-          unitDiff ? `單位：${unitDiff}` : '',
-          v.commander ? `車長：${v.commander}${cmdPhone}` : '',
-          v.driver ? `駕駛：${v.driver}${drvPhone}` : '',
-          v.note?.trim() ? `備註：${v.note.trim()}` : '',
-        ].filter(Boolean);
-        lines.push(segs.join('｜'));
-      } else {
-        const noteSuffix = v.note?.trim() ? `（${v.note.trim()}）` : '';
-        lines.push(`${v.icon}車號：${v.plate}${v.purpose ? ` ${v.purpose}` : ''}${noteSuffix}`);
-        if (unitDiff) {
-          lines.push(`  ▫️調派：${unitDiff}`);
-        }
-        const crewSegs = [
-          v.commander ? `車長：${v.commander}${cmdPhone}` : '',
-          v.driver ? `駕駛：${v.driver}${drvPhone}` : '',
-        ].filter(Boolean);
-        if (crewSegs.length) {
-          lines.push(`  ▫️${crewSegs.join('｜')}`);
-        }
-      }
-    }
-  }
-
-  return lines;
-}
-
 /**
- * 單筆行程卡片轉 LINE 標準純文字
+ * 單筆行程轉 LINE 標準純文字（v3 統一欄位格式）
+ * 固定順序：時間、地點、主持長官、承辦人、與會人員、攜帶物品、是否派車、持續時間
  */
 export function formatSingleItemToLine(
   item: ScheduleItem,
-  options: LineFormatOptions = { style: 'detailed', includePhone: false, compact: false }
+  options: LineFormatOptions = { style: 'detailed', includePhone: false, compact: false },
+  index?: number
 ): string {
   if (item.rawTextOverride && item.rawTextOverride.trim()) {
     return item.rawTextOverride.trim();
   }
 
+  const u = toUnified(item);
   const lines: string[] = [];
-  const timePart = formatTimeLabel(item);
-  const pendingTag = options.markPending && item.reviewStatus === 'pending' ? '【⏳待審中】' : '';
-  const displayTitle = item.title.trim() || '（請於上方填入任務名稱）';
+  const num = typeof index === 'number' ? `${index}. ` : '';
+  const icon = KIND_META[u.kind].icon;
+  const displayTitle = item.title.trim() || '（未填名稱）';
   const locSep = item.routeMode === 'route' ? ' ➡️ ' : '、';
-  const locText = formatLocationsSmart(item.locations, locSep);
+  const locText = formatLocationsSmart(u.locations, locSep);
+  const empty = (s: string, fallback = '無') => (s.trim() ? s : fallback);
 
-  if (options.style === 'classic' && locText && item.routeMode === 'venue') {
-    lines.push(`${item.categoryIcon}${timePart} ${pendingTag}${displayTitle}`);
-    lines.push(`➡️${locText}`);
+  lines.push(`${num}${icon}【${u.kindLabel}】${displayTitle}`);
+  lines.push(`🕘時間：${u.timeLabel}`);
+  lines.push(`📍地點：${empty(locText, '待確認')}`);
+  lines.push(`🎖主持長官：${empty(u.host)}`);
+
+  let convenor = u.convenorName;
+  if (convenor) {
+    if (u.convenorUnit && !convenor.includes(u.convenorUnit)) convenor = `${u.convenorUnit} ${convenor}`;
+    if (options.includePhone && u.convenorPhone) convenor += `（📞${u.convenorPhone}）`;
+  }
+  lines.push(`👤承辦人：${empty(convenor, '待確認')}`);
+  lines.push(`👥與會人員：${empty(u.attendees.join('、'))}`);
+  lines.push(`🎒攜帶物品：${empty(u.carryItems.join('、'))}`);
+
+  if (!u.needVehicle) {
+    lines.push('🚗派車：不需要');
+  } else if (u.vehicles.length === 0) {
+    lines.push('🚗派車：需要（車號待補）');
   } else {
-    lines.push(`${item.categoryIcon}${timePart} ${pendingTag}${displayTitle}`);
-    if (locText) {
-      lines.push(item.routeMode === 'route' ? `➡️路線：${locText}` : `➡️地點：${locText}`);
+    lines.push(`🚗派車：需要（${u.vehicles.length}車）`);
+    for (const v of u.vehicles) {
+      const cmdPhone = options.includePhone && v.commanderPhone ? `(${v.commanderPhone})` : '';
+      const drvPhone = options.includePhone && v.driverPhone ? `(${v.driverPhone})` : '';
+      const segs = [
+        `${v.icon}${v.plate}${v.purpose ? `（${v.purpose}）` : ''}`,
+        v.custodianUnit ? `${v.custodianUnit}保管` : '',
+        v.commander ? `車長：${v.commander}${cmdPhone}` : '',
+        v.driver ? `駕駛：${v.driver}${drvPhone}` : '',
+        v.note?.trim() ? v.note.trim() : '',
+      ].filter(Boolean);
+      lines.push(`　▫️${segs.join('｜')}`);
     }
   }
+  lines.push(`⏳持續時間：${empty(u.durationLabel, '未填')}`);
 
-  // 判斷主行程是否全數位於同一營區，若是則前置報到同營區時亦不重複營區名
-  const mainPrefixes = Array.from(
-    new Set(
-      item.locations
-        .map((l) => splitCampPrefix(l).prefix)
-        .filter(Boolean)
-    )
-  );
-  const singleMainCamp = mainPrefixes.length === 1 ? mainPrefixes[0] : '';
-
-  // 前置報到提醒
-  for (const pt of item.preTimes) {
-    const segs: string[] = [];
-    if (pt.timeStr) segs.push(pt.timeStr);
-    if (pt.location) {
-      const { prefix, spot } = splitCampPrefix(pt.location);
-      const ptLocDisplay =
-        prefix && singleMainCamp && prefix === singleMainCamp
-          ? spot
-          : pt.location.trim();
-      segs.push(`於「${ptLocDisplay}」集合`);
-    }
-    if (pt.reportTo) {
-      const tel = options.includePhone && pt.phone ? `(${pt.phone})` : '';
-      segs.push(`向${pt.reportTo}${tel}報到`);
-    }
-    if (pt.freeText) segs.push(pt.freeText);
-    if (segs.length > 0) {
-      lines.push(`⏰${segs.join('，')}`);
-    }
+  // 舊資料的前置報到與律定事項 → 統一放在「備註」
+  const notes: string[] = [];
+  for (const pt of item.preTimes || []) {
+    const segs = [pt.timeStr, pt.location ? `於「${pt.location}」集合` : '', pt.reportTo ? `向${pt.reportTo}報到` : '', pt.freeText]
+      .filter(Boolean)
+      .join('，');
+    if (segs) notes.push(segs);
   }
-
-  // 出席長官
-  if (item.vips.length > 0) {
-    lines.push(`🌟出席長官：${item.vips.join('、')}`);
+  for (const note of item.extraNotes || []) {
+    if (note.text.trim()) notes.push(note.text.trim());
   }
-
-  // 主持人／召集人
-  const leaders: string[] = [];
-  if (item.host?.rankName) {
-    leaders.push(
-      formatPerson(
-        item.host.rankName,
-        item.host.phone,
-        options.includePhone,
-        item.host.rolePrefix || '主持人：',
-        item.host.isVIP
-      )
-    );
-  }
-  if (item.convenor?.rankName) {
-    leaders.push(
-      formatPerson(
-        item.convenor.rankName,
-        item.convenor.phone,
-        options.includePhone,
-        item.convenor.rolePrefix || '召集人：',
-        item.convenor.isVIP
-      )
-    );
-  }
-  if (leaders.length > 0) {
-    lines.push(`👤${leaders.join('｜')}`);
-  }
-
-  // 兵力／公差配置
-  const { manpower } = item;
-  const crewSuffix = manpower.includeVehicleCrew ? '（包含車長駕駛）' : '';
-  if (manpower.mode === 'quota' && manpower.quotaText.trim()) {
-    lines.push(`👥人員：${manpower.quotaText.trim()}${crewSuffix}`);
-  } else if (manpower.mode === 'per_unit') {
-    const unitParts = Object.entries(manpower.unitCounts)
-      .filter(([, count]) => count > 0)
-      .map(([unit, count]) => `${unit}${count}員`);
-    if (unitParts.length > 0) {
-      const prefix = manpower.quotaText.trim() ? `${manpower.quotaText.trim()}｜` : '';
-      lines.push(`👥公差：${prefix}${unitParts.join('、')}${crewSuffix}`);
-    } else if (manpower.quotaText.trim()) {
-      lines.push(`👥公差：${manpower.quotaText.trim()}${crewSuffix}`);
-    }
-  } else if (manpower.mode === 'named') {
-    const namedLines: string[] = [];
-    for (const [unit, list] of Object.entries(manpower.namedByUnit)) {
-      if (!list || list.length === 0) continue;
-      const peopleStr = list
-        .map((p) => {
-          const tel = options.includePhone && p.phone ? `(${p.phone})` : '';
-          return `${p.rankName}${tel}`;
-        })
-        .join('、');
-      namedLines.push(`${unit}：${peopleStr}`);
-    }
-    if (namedLines.length > 0) {
-      lines.push(`👥指派名單${crewSuffix}：`);
-      for (const nl of namedLines) {
-        lines.push(`  ▫️${nl}`);
-      }
-    }
-  }
-
-  // 衛哨四班
-  for (const gs of item.guardShifts) {
-    const filledSlots = gs.slots.filter((s) => s.person.trim());
-    if (filledSlots.length === 0) continue;
-    if (gs.shiftTitle.trim()) {
-      lines.push(`🔰${gs.shiftTitle.trim()}`);
-    }
-    for (const slot of filledSlots) {
-      lines.push(`${slot.period}${slot.person.trim()}`);
-    }
-  }
-
-  // 派車編組
-  const vLines = formatVehicleGroups(item.vehicleGroups, options.includePhone, options.style);
-  lines.push(...vLines);
-
-  // 攜帶資料、工具、服裝
-  if (item.documents.length > 0) {
-    lines.push(`📄攜帶資料：${item.documents.join('、')}`);
-  }
-  if (item.tools.length > 0) {
-    lines.push(`🛠️器材工具：${item.tools.join('、')}`);
-  }
-  if (item.uniforms.length > 0) {
-    lines.push(`👕服裝規定：${item.uniforms.join('、')}`);
-  }
-
-  // 律定事項
-  for (const note of item.extraNotes) {
-    if (note.text.trim()) {
-      lines.push(`${note.icon || '⚠️'}${note.text.trim()}`);
-    }
-  }
+  for (const n of notes) lines.push(`📝備註：${n}`);
 
   return lines.join('\n');
 }
 
 /**
- * 完整全日工管表匯出引擎
+ * 完整全日工管表匯出（依時間自動排序、分段排版，會議與行程合併同一張表）
  */
 export function formatDailyScheduleToLine(
   doc: DailyScheduleDoc,
@@ -309,38 +159,43 @@ export function formatDailyScheduleToLine(
   options: LineFormatOptions = { style: 'detailed', includePhone: false, compact: false }
 ): string {
   const d = dayjs(doc.date);
-  const weekday = d.format('dddd'); // 星期一 ~ 星期日
-  const statusSuffix = doc.status === 'locked' ? '（已核定）' : '（彙整草稿）';
-  const header = `🌟${d.format('YYYY年MM月DD日')} ${weekday} 工管表${statusSuffix}`;
+  const header = `🌟${d.format('YYYY/MM/DD')}（${d.format('dd')}）工管表`;
 
-  const activeItems = items.filter((it) => it.isEnabled && it.reviewStatus !== 'rejected');
-  const cardBlocks = activeItems.map((it) => formatSingleItemToLine(it, options));
+  const activeItems = sortByTime(items.filter((it) => it.isEnabled && it.reviewStatus !== 'rejected'));
+  const meetingCount = activeItems.filter((it) => kindOf(it) === 'meeting').length;
+  const summary = `共 ${activeItems.length} 項｜📌會議 ${meetingCount} 場｜📋行程 ${activeItems.length - meetingCount} 項`;
 
   const separator = options.compact ? '\n' : '\n\n';
-  const body = cardBlocks.length > 0 ? cardBlocks.join(separator) : '（本日尚無排定勤務項目）';
+  const blocks: string[] = [];
+  let counter = 0;
+  (['morning', 'afternoon', 'evening', 'tbd'] as DaySection[]).forEach((sec) => {
+    const secItems = activeItems.filter((it) => sectionOf(it) === sec);
+    if (secItems.length === 0) return;
+    const cards = secItems.map((it) => {
+      counter += 1;
+      return formatSingleItemToLine(it, options, counter);
+    });
+    blocks.push(`━━ ${SECTION_META[sec].label} ━━\n${cards.join(separator)}`);
+  });
+
+  const body = blocks.length > 0 ? blocks.join('\n\n') : '（本日尚無排定行程）';
 
   const footerLines: string[] = [];
   const { dutyRoster, commandPostRoster } = doc;
-  if (dutyRoster.unitCommander || dutyRoster.dutyOfficer) {
+  if (dutyRoster?.unitCommander || dutyRoster?.dutyOfficer) {
     footerLines.push('🌟留職編組');
     if (dutyRoster.unitCommander) footerLines.push(`留守主官：${dutyRoster.unitCommander}`);
     if (dutyRoster.dutyOfficer) footerLines.push(`值日官：${dutyRoster.dutyOfficer}`);
   }
-  if (
-    commandPostRoster.commander ||
-    commandPostRoster.seniorOfficer ||
-    commandPostRoster.controller
-  ) {
+  if (commandPostRoster?.commander || commandPostRoster?.seniorOfficer || commandPostRoster?.controller) {
     if (footerLines.length > 0 && !options.compact) footerLines.push('');
     footerLines.push('🌟防衛部戰情中心');
     if (commandPostRoster.commander) footerLines.push(`留守主官：${commandPostRoster.commander}`);
-    if (commandPostRoster.seniorOfficer) {
-      footerLines.push(`戰情中心高勤官：${commandPostRoster.seniorOfficer}`);
-    }
+    if (commandPostRoster.seniorOfficer) footerLines.push(`戰情中心高勤官：${commandPostRoster.seniorOfficer}`);
     if (commandPostRoster.controller) footerLines.push(`指管長：${commandPostRoster.controller}`);
   }
 
-  return [header, body, footerLines.join('\n')].filter(Boolean).join('\n\n');
+  return [`${header}\n${summary}`, body, footerLines.join('\n')].filter(Boolean).join('\n\n');
 }
 
 /**

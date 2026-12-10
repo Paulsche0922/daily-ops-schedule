@@ -1,5 +1,14 @@
 export type ScheduleStatus = 'open' | 'locked'; // open: 開放填報 | locked: 已核定封存歸檔
 export type ReviewStatus = 'pending' | 'approved' | 'rejected';
+export type ItemKind = 'meeting' | 'task';
+
+/** ⭐ 常用行程範本（一鍵帶入統一欄位） */
+export interface SavedItemTemplate {
+  id: string;
+  name: string;
+  item: Partial<ScheduleItem>;
+  createdAt: number;
+}
 
 // 主燈號四選一（高辨識度）：🔴重要演訓 | 📌上級會議 | 📋一般勤務 | 🔰軍械安管
 // 進階/相容圖示：🍚用餐便當 | ❇️五查檢閱 | ⏰起床 | 🌙就寢 | 🟥採買專案 | ◾️傳統例行 | ▪️傳統會議
@@ -101,6 +110,14 @@ export interface ScheduleItem {
   };
   rawTextOverride?: string; // 終極逃生門：開啟純文字自由編輯時，直接以此欄位內容輸出但仍依 startTime 排序
   diagnosticWarnings?: string[]; // LINE 解析器標記的待確認提示
+
+  // ===== v3 統一欄位格式（時間、地點、主持長官、承辦人、與會人員、攜帶物品、是否派車、持續時間） =====
+  // 主持長官 → host.rankName；承辦人 → convenor（rankName / unit / phone）
+  kind?: ItemKind;            // 'meeting' 會議 | 'task' 行程
+  durationMinutes?: number;   // 持續時間（分鐘），自動推算 endTime
+  attendees?: string[];       // 與會人員
+  carryItems?: string[];      // 攜帶物品
+  needVehicle?: boolean;      // 是否需要派車（true 時列出 vehicleGroups 車輛）
   createdAt: number;
   updatedAt: number;
 }
@@ -135,6 +152,7 @@ export interface PersonalDictionary {
   locations: string[];
   uniforms: string[];
   materialsAndRules: string[];
+  savedItems?: SavedItemTemplate[]; // ⭐ 常用行程
 }
 
 // 輔助業務型別（範本、軟積木、衝突警示、LINE 解析預覽、系統設定）

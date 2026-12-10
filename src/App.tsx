@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import dayjs from 'dayjs';
 import { CheckCircle2, Cloud, HardDrive, Link2, Trash2 } from 'lucide-react';
 import { BottomNav, type ActiveTab } from './components/BottomNav';
@@ -11,26 +11,17 @@ import {
   saveRuntimeFirebaseConfig,
   subscribeFirebaseMode,
 } from './lib/firebase';
-import { AdminConsole } from './pages/AdminConsole';
-import { HomeBoard } from './pages/HomeBoard';
-import { SubmitPage } from './pages/SubmitPage';
-import { subscribeDateRangeSummaries } from './services/storageService';
+import { AddPage } from './pages/AddPage';
+import { BoardPage } from './pages/BoardPage';
+import { FavoritesPage } from './pages/FavoritesPage';
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('board');
+  const [boardDate, setBoardDate] = useState<string>(() => dayjs().format('YYYY-MM-DD'));
   const [cloudConnected, setCloudConnected] = useState<boolean>(() => isCloudConnected());
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
   const [configInput, setConfigInput] = useState('');
   const [configFeedback, setConfigFeedback] = useState('');
-  const [pendingTotal, setPendingTotal] = useState(0);
-
-  const rollingWeekDates = useMemo(() => {
-    const arr: string[] = [];
-    for (let i = -1; i <= 6; i += 1) {
-      arr.push(dayjs().add(i, 'day').format('YYYY-MM-DD'));
-    }
-    return arr;
-  }, []);
 
   useEffect(() => {
     return subscribeFirebaseMode(() => {
@@ -39,17 +30,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    return subscribeDateRangeSummaries(rollingWeekDates, (map) => {
-      const sum = Object.values(map).reduce((acc, item) => acc + item.pendingCount, 0);
-      setPendingTotal(sum);
-    });
-  }, [rollingWeekDates]);
-
-  useEffect(() => {
     const titleMap: Record<ActiveTab, string> = {
-      home: '首頁看板與歷史查詢｜每日工管表系統',
-      submit: '明日行程快選回報｜每日工管表系統',
-      admin: '綜整人 7 日工作台｜每日工管表系統',
+      board: '工管表｜每日工管表系統',
+      add: '新增行程／會議｜每日工管表系統',
+      favorites: '常用儲存｜每日工管表系統',
     };
     document.title = titleMap[activeTab];
   }, [activeTab]);
@@ -104,14 +88,24 @@ export function App() {
         activeTab={activeTab}
         onChangeTab={setActiveTab}
         cloudConnected={cloudConnected}
-        pendingTotal={pendingTotal}
         onOpenCloudModal={handleOpenCloudModal}
       />
 
-      <main id="main-content" tabIndex={-1} className="mx-auto max-w-5xl px-3 py-4 sm:px-6 sm:py-6">
-        {activeTab === 'home' && <HomeBoard />}
-        {activeTab === 'submit' && <SubmitPage />}
-        {activeTab === 'admin' && <AdminConsole />}
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="mx-auto max-w-5xl px-3 py-4 pb-28 sm:px-6 sm:py-6 md:pb-8 print:max-w-none print:p-0"
+      >
+        {activeTab === 'board' && <BoardPage selectedDate={boardDate} onChangeDate={setBoardDate} />}
+        {activeTab === 'add' && (
+          <AddPage
+            onGoBoard={(d) => {
+              setBoardDate(d);
+              setActiveTab('board');
+            }}
+          />
+        )}
+        {activeTab === 'favorites' && <FavoritesPage />}
       </main>
 
       {/* ⚙️ 雲端連線設定彈窗（支援貼上 Firebase Config JSON 或 JS 片段即時切換雲端同步） */}

@@ -1,13 +1,12 @@
 import React from 'react';
-import { CalendarCheck2, Cloud, HardDrive, Send, ShieldCheck, Settings } from 'lucide-react';
+import { CalendarDays, Cloud, HardDrive, PlusCircle, Settings, Star } from 'lucide-react';
 
-export type ActiveTab = 'home' | 'submit' | 'admin';
+export type ActiveTab = 'board' | 'add' | 'favorites';
 
 interface BottomNavProps {
   activeTab: ActiveTab;
   onChangeTab: (tab: ActiveTab) => void;
   cloudConnected: boolean;
-  pendingTotal: number;
   onOpenCloudModal: () => void;
 }
 
@@ -15,7 +14,6 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   activeTab,
   onChangeTab,
   cloudConnected,
-  pendingTotal,
   onOpenCloudModal,
 }) => {
   const navItems: {
@@ -26,30 +24,29 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     badge?: number;
   }[] = [
     {
-      id: 'home',
-      label: '首頁看板與查詢',
-      shortLabel: '首頁看板',
-      icon: <CalendarCheck2 className="h-5 w-5" aria-hidden="true" />,
+      id: 'board',
+      label: '📅 工管表',
+      shortLabel: '工管表',
+      icon: <CalendarDays className="h-5 w-5" aria-hidden="true" />,
     },
     {
-      id: 'submit',
-      label: '明日行程回報',
-      shortLabel: '明日回報',
-      icon: <Send className="h-5 w-5" aria-hidden="true" />,
+      id: 'add',
+      label: '➕ 新增',
+      shortLabel: '新增',
+      icon: <PlusCircle className="h-5 w-5" aria-hidden="true" />,
     },
     {
-      id: 'admin',
-      label: '綜整人 7 日工作台',
-      shortLabel: '綜整專區',
-      icon: <ShieldCheck className="h-5 w-5" aria-hidden="true" />,
-      badge: pendingTotal > 0 ? pendingTotal : undefined,
+      id: 'favorites',
+      label: '⭐ 常用',
+      shortLabel: '常用',
+      icon: <Star className="h-5 w-5" aria-hidden="true" />,
     },
   ];
 
   return (
     <>
       {/* 頂部系統品牌與雲端連線狀態列 */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-ops-900 text-white shadow-sm">
+      <header className="sticky top-0 z-30 print:hidden border-b border-slate-800 bg-ops-900 text-white shadow-sm">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 font-mono text-sm font-bold tracking-tight text-white shadow-sm">
@@ -57,10 +54,10 @@ export const BottomNav: React.FC<BottomNavProps> = ({
             </div>
             <div className="min-w-0">
               <div className="truncate text-sm font-bold tracking-tight sm:text-base">
-                每日工管表快選回報與綜整系統
+                每日工管表系統
               </div>
               <div className="truncate text-xs text-slate-300">
-                部隊排程・即時防撞雷達・LINE 智慧解析
+                時間自動排序・會議行程合一・一鍵輸出
               </div>
             </div>
           </div>
@@ -121,7 +118,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       {/* 手機底部固定三大主畫面導覽列 */}
       <nav
         aria-label="行動主選單"
-        className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden"
+        className="pb-safe print:hidden fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden"
       >
         <div className="grid grid-cols-3 gap-1 px-2 pt-1.5">
           {navItems.map((item) => {

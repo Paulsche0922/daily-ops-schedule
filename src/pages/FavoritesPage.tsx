@@ -1,0 +1,405 @@
+import React, { useEffect, useState } from 'react';
+import { Copy, Plus, Trash2, Upload } from 'lucide-react';
+import { CAMP_AREA_PREFIXES, UNIT_LIST, type CampAreaPrefix } from '../data/defaultSeeds';
+import {
+  addStringItemToDict,
+  exportDictionaryBackupCode,
+  getPersonalDictionary,
+  importDictionaryBackupCode,
+  removePersonFromDict,
+  removeSavedItem,
+  removeStringItemFromDict,
+  removeVehicleFromDict,
+  subscribePersonalDictionary,
+  upsertPersonInDict,
+  upsertVehicleInDict,
+} from '../services/personalDictService';
+import type { PersonalDictionary } from '../types/schedule';
+import { copyText } from '../utils/clipboard';
+import { formatDuration, KIND_META } from '../utils/unified';
+
+type Tab = 'people' | 'vehicles' | 'items' | 'locations' | 'carry';
+
+const inputCls =
+  'min-h-[48px] w-full rounded-xl border border-slate-400 bg-white px-3 text-base text-slate-900 placeholder:text-slate-400';
+const addBtnCls =
+  'inline-flex min-h-[48px] shrink-0 items-center justify-center gap-1 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white hover:bg-emerald-700';
+const delBtnCls =
+  'inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-sm font-bold text-red-700 hover:bg-red-50';
+
+const ListRow: React.FC<{ children: React.ReactNode; onDelete: () => void; label: string }> = ({
+  children,
+  onDelete,
+  label,
+}) => (
+  <li className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+    <div className="min-w-0 flex-1 break-words text-sm">{children}</div>
+    <button type="button" onClick={onDelete} aria-label={`刪除 ${label}`} className={delBtnCls}>
+      <Trash2 className="h-4 w-4" aria-hidden="true" />
+      刪除
+    </button>
+  </li>
+);
+
+export const FavoritesPage: React.FC = () => {
+  const [dict, setDict] = useState<PersonalDictionary>(() => getPersonalDictionary());
+  const [tab, setTab] = useState<Tab>('people');
+  const [msg, setMsg] = useState('');
+
+  // 表單狀態
+  const [pName, setPName] = useState('');
+  const [pUnit, setPUnit] = useState('');
+  const [pPhone, setPPhone] = useState('');
+  const [vPlate, setVPlate] = useState('');
+  const [vIcon, setVIcon] = useState<'🚗' | '🚛'>('🚗');
+  const [vUnit, setVUnit] = useState<string>('營部連');
+  const [vNote, setVNote] = useState('');
+  const [lCamp, setLCamp] = useState<CampAreaPrefix>('南埔營區');
+  const [lSpot, setLSpot] = useState('');
+  const [carry, setCarry] = useState('');
+  const [importCode, setImportCode] = useState('');
+
+  useEffect(() => subscribePersonalDictionary(() => setDict(getPersonalDictionary())), []);
+
+  const flash = (m: string) => {
+    setMsg(m);
+    window.setTimeout(() => setMsg(''), 2400);
+  };
+
+  const tabs: { id: Tab; label: string; count: number }[] = [
+    { id: 'people', label: '👤 人員', count: dict.people.length },
+    { id: 'vehicles', label: '🚗 車輛', count: dict.vehicles.length },
+    { id: 'items', label: '⭐ 行程', count: dict.savedItems?.length || 0 },
+    { id: 'locations', label: '📍 地點', count: dict.locations.length },
+    { id: 'carry', label: '🎒 物品', count: dict.materialsAndRules.length },
+  ];
+
+  return (
+    <div className="space-y-3 pb-28 md:pb-10">
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
+        <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">⭐ 常用儲存</h1>
+        <p className="text-sm text-slate-600">
+          存好的人員、車輛、行程、地點，新增行程時會出現在每個欄位下方的「快選」，點一下就帶入。
+        </p>
+        <div role="group" aria-label="常用分類" className="mt-3 grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              aria-pressed={tab === t.id}
+              onClick={() => setTab(t.id)}
+              className={`min-h-[48px] rounded-xl px-2 text-sm font-bold ${
+                tab === t.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              {t.label}
+              <span className="ml-1 font-mono text-xs opacity-75">{t.count}</span>
+            </button>
+          ))}
+        </div>
+        <p role="status" className="mt-2 min-h-[1.25rem] text-sm font-bold text-emerald-700">
+          {msg}
+        </p>
+      </section>
+
+      {/* 人員 */}
+      {tab === 'people' && (
+        <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!pName.trim()) return;
+              upsertPersonInDict({
+                rankName: pName.trim(),
+                ...(pUnit ? { unit: pUnit } : {}),
+                ...(pPhone.trim() ? { phone: pPhone.trim() } : {}),
+              });
+              flash(`已存入「${pName.trim()}」`);
+              setPName('');
+              setPPhone('');
+            }}
+            className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_9rem_11rem_auto]"
+          >
+            <div>
+              <label htmlFor="fav-p-name" className="mb-1 block text-xs font-bold text-slate-600">
+                級職姓名
+              </label>
+              <input id="fav-p-name" value={pName} onChange={(e) => setPName(e.target.value)} placeholder="例：中尉楊華仲" className={inputCls} />
+            </div>
+            <div>
+              <label htmlFor="fav-p-unit" className="mb-1 block text-xs font-bold text-slate-600">
+                單位
+              </label>
+              <select id="fav-p-unit" value={pUnit} onChange={(e) => setPUnit(e.target.value)} className={inputCls}>
+                <option value="">（不填）</option>
+                {UNIT_LIST.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="fav-p-phone" className="mb-1 block text-xs font-bold text-slate-600">
+                電話（選填）
+              </label>
+              <input id="fav-p-phone" type="tel" inputMode="tel" value={pPhone} onChange={(e) => setPPhone(e.target.value)} placeholder="0912-345-678" className={`${inputCls} font-mono`} />
+            </div>
+            <button type="submit" className={`${addBtnCls} sm:self-end`}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              加入
+            </button>
+          </form>
+          <ul className="space-y-1.5">
+            {dict.people.map((p) => (
+              <ListRow key={p.rankName} label={p.rankName} onDelete={() => removePersonFromDict(p.rankName)}>
+                <strong>{p.rankName}</strong>
+                {p.unit && <span className="ml-2 text-slate-600">{p.unit}</span>}
+                {p.phone && <span className="ml-2 font-mono text-slate-600">{p.phone}</span>}
+              </ListRow>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* 車輛 */}
+      {tab === 'vehicles' && (
+        <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+          <p className="text-xs text-slate-600">只存「車號＋保管單位」，不綁人名（人會輪調，派車時再填車長、駕駛）。</p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!vPlate.trim()) return;
+              upsertVehicleInDict({
+                plate: vPlate.trim(),
+                icon: vIcon,
+                purpose: '',
+                custodianUnit: vUnit,
+                ...(vNote.trim() ? { note: vNote.trim() } : {}),
+              });
+              flash(`已存入車號「${vPlate.trim().toUpperCase()}」`);
+              setVPlate('');
+              setVNote('');
+            }}
+            className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_7rem_9rem_1fr_auto]"
+          >
+            <div>
+              <label htmlFor="fav-v-plate" className="mb-1 block text-xs font-bold text-slate-600">
+                車號
+              </label>
+              <input id="fav-v-plate" value={vPlate} onChange={(e) => setVPlate(e.target.value)} autoCapitalize="characters" autoCorrect="off" spellCheck={false} placeholder="例：軍3-24146" className={`${inputCls} font-mono`} />
+            </div>
+            <div>
+              <label htmlFor="fav-v-icon" className="mb-1 block text-xs font-bold text-slate-600">
+                車型
+              </label>
+              <select id="fav-v-icon" value={vIcon} onChange={(e) => setVIcon(e.target.value as '🚗' | '🚛')} className={inputCls}>
+                <option value="🚗">🚗 小車</option>
+                <option value="🚛">🚛 大車</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="fav-v-unit" className="mb-1 block text-xs font-bold text-slate-600">
+                保管單位
+              </label>
+              <select id="fav-v-unit" value={vUnit} onChange={(e) => setVUnit(e.target.value)} className={inputCls}>
+                {UNIT_LIST.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="fav-v-note" className="mb-1 block text-xs font-bold text-slate-600">
+                備註（選填）
+              </label>
+              <input id="fav-v-note" value={vNote} onChange={(e) => setVNote(e.target.value)} placeholder="例：3.5T 附尾門" className={inputCls} />
+            </div>
+            <button type="submit" className={`${addBtnCls} sm:self-end`}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              加入
+            </button>
+          </form>
+          <ul className="space-y-1.5">
+            {dict.vehicles.map((v) => (
+              <ListRow key={v.plate} label={v.plate} onDelete={() => removeVehicleFromDict(v.plate)}>
+                <strong className="font-mono">
+                  {v.icon}
+                  {v.plate}
+                </strong>
+                <span className="ml-2 text-slate-600">{v.custodianUnit}保管</span>
+                {v.note && <span className="ml-2 text-slate-500">（{v.note}）</span>}
+              </ListRow>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* 行程 */}
+      {tab === 'items' && (
+        <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+          <p className="text-xs text-slate-600">
+            在「新增」或工管表卡片按「⭐ 存成常用」即可加入；新增時最上方「套用常用行程」一鍵帶入全部欄位。
+          </p>
+          {(dict.savedItems || []).length === 0 ? (
+            <p className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-sm text-slate-500">
+              還沒有常用行程
+            </p>
+          ) : (
+            <ul className="space-y-1.5">
+              {(dict.savedItems || []).map((t) => {
+                const k = t.item.kind ?? 'task';
+                return (
+                  <ListRow key={t.id} label={t.name} onDelete={() => removeSavedItem(t.id)}>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={`rounded-full px-2 py-0.5 text-xs font-bold ring-1 ${KIND_META[k].badge}`}>
+                        {KIND_META[k].icon}
+                        {KIND_META[k].label}
+                      </span>
+                      <strong>{t.name}</strong>
+                    </div>
+                    <div className="mt-0.5 text-xs text-slate-600">
+                      {[
+                        t.item.startTime,
+                        formatDuration(t.item.durationMinutes),
+                        (t.item.locations || []).join(' ➡️ '),
+                        t.item.host?.rankName ? `主持：${t.item.host.rankName}` : '',
+                        t.item.needVehicle ? '需派車' : '',
+                      ]
+                        .filter(Boolean)
+                        .join('｜')}
+                    </div>
+                  </ListRow>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {/* 地點 */}
+      {tab === 'locations' && (
+        <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!lSpot.trim()) return;
+              const loc = `${lCamp}－${lSpot.trim()}`;
+              addStringItemToDict('locations', loc);
+              flash(`已存入「${loc}」`);
+              setLSpot('');
+            }}
+            className="grid grid-cols-1 gap-2 sm:grid-cols-[10rem_1fr_auto]"
+          >
+            <div>
+              <label htmlFor="fav-l-camp" className="mb-1 block text-xs font-bold text-slate-600">
+                營區
+              </label>
+              <select id="fav-l-camp" value={lCamp} onChange={(e) => setLCamp(e.target.value as CampAreaPrefix)} className={`${inputCls} font-bold`}>
+                {CAMP_AREA_PREFIXES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="fav-l-spot" className="mb-1 block text-xs font-bold text-slate-600">
+                精準位置
+              </label>
+              <input id="fav-l-spot" value={lSpot} onChange={(e) => setLSpot(e.target.value)} placeholder="例：104營舍前集合場（草皮側）" className={inputCls} />
+            </div>
+            <button type="submit" className={`${addBtnCls} sm:self-end`}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              加入
+            </button>
+          </form>
+          <ul className="space-y-1.5">
+            {dict.locations.map((l) => (
+              <ListRow key={l} label={l} onDelete={() => removeStringItemFromDict('locations', l)}>
+                {l}
+              </ListRow>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* 物品 */}
+      {tab === 'carry' && (
+        <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!carry.trim()) return;
+              addStringItemToDict('materialsAndRules', carry.trim());
+              flash(`已存入「${carry.trim()}」`);
+              setCarry('');
+            }}
+            className="flex gap-2"
+          >
+            <label htmlFor="fav-carry" className="visually-hidden">
+              攜帶物品
+            </label>
+            <input id="fav-carry" value={carry} onChange={(e) => setCarry(e.target.value)} placeholder="例：會議資料、割草機*2台" className={inputCls} />
+            <button type="submit" className={addBtnCls}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              加入
+            </button>
+          </form>
+          <ul className="space-y-1.5">
+            {dict.materialsAndRules.map((c) => (
+              <ListRow key={c} label={c} onDelete={() => removeStringItemFromDict('materialsAndRules', c)}>
+                {c}
+              </ListRow>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* 換手機備份 */}
+      <details className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
+        <summary className="min-h-[44px] cursor-pointer text-sm font-extrabold text-slate-900">
+          📲 換手機：備份／還原我的常用
+        </summary>
+        <div className="mt-2 space-y-2">
+          <button
+            type="button"
+            onClick={async () => {
+              const ok = await copyText(exportDictionaryBackupCode());
+              flash(ok ? '已複製備份碼，貼到 LINE 傳給新手機' : '複製失敗');
+            }}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white"
+          >
+            <Copy className="h-4 w-4" aria-hidden="true" />
+            複製備份碼
+          </button>
+          <label htmlFor="fav-import" className="block text-xs font-bold text-slate-600">
+            在新手機貼上備份碼
+          </label>
+          <textarea
+            id="fav-import"
+            rows={3}
+            value={importCode}
+            onChange={(e) => setImportCode(e.target.value)}
+            spellCheck={false}
+            placeholder="OPS-DICT-V1:..."
+            className="w-full rounded-xl border border-slate-400 p-3 font-mono text-sm"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const ok = importDictionaryBackupCode(importCode, true);
+              flash(ok ? '✅ 已合併還原常用資料' : '❌ 備份碼格式錯誤');
+              if (ok) setImportCode('');
+            }}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 px-4 text-sm font-bold text-slate-800"
+          >
+            <Upload className="h-4 w-4" aria-hidden="true" />
+            還原（合併）
+          </button>
+        </div>
+      </details>
+    </div>
+  );
+};
