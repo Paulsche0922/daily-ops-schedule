@@ -14,9 +14,26 @@ import {
 import { AddPage } from './pages/AddPage';
 import { BoardPage } from './pages/BoardPage';
 import { FavoritesPage } from './pages/FavoritesPage';
+import type { FavReturn } from './utils/favBridge';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('board');
+  /** 從表單按「＋常用」進入常用儲存時，記住要帶回哪個表單 */
+  const [favReturn, setFavReturn] = useState<FavReturn | null>(null);
+
+  const openFavorites = (where: FavReturn) => {
+    setFavReturn(where);
+    setActiveTab('favorites');
+    window.scrollTo({ top: 0 });
+  };
+  const backFromFavorites = () => {
+    setActiveTab(favReturn === 'add' ? 'add' : 'board');
+    setFavReturn(null);
+  };
+  const changeTab = (t: ActiveTab) => {
+    setFavReturn(null);
+    setActiveTab(t);
+  };
   const [boardDate, setBoardDate] = useState<string>(() => dayjs().format('YYYY-MM-DD'));
   const [cloudConnected, setCloudConnected] = useState<boolean>(() => isCloudConnected());
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
@@ -86,7 +103,7 @@ export function App() {
 
       <BottomNav
         activeTab={activeTab}
-        onChangeTab={setActiveTab}
+        onChangeTab={changeTab}
         cloudConnected={cloudConnected}
         onOpenCloudModal={handleOpenCloudModal}
       />
@@ -96,16 +113,21 @@ export function App() {
         tabIndex={-1}
         className="mx-auto max-w-5xl px-3 py-4 pb-28 sm:px-6 sm:py-6 md:pb-8 print:max-w-none print:p-0"
       >
-        {activeTab === 'board' && <BoardPage selectedDate={boardDate} onChangeDate={setBoardDate} />}
+        {activeTab === 'board' && (
+          <BoardPage selectedDate={boardDate} onChangeDate={setBoardDate} onOpenFavorites={openFavorites} />
+        )}
         {activeTab === 'add' && (
           <AddPage
+            onOpenFavorites={openFavorites}
             onGoBoard={(d) => {
               setBoardDate(d);
               setActiveTab('board');
             }}
           />
         )}
-        {activeTab === 'favorites' && <FavoritesPage />}
+        {activeTab === 'favorites' && (
+          <FavoritesPage pickFor={favReturn} onPicked={backFromFavorites} onBack={backFromFavorites} />
+        )}
       </main>
 
       {/* ⚙️ 雲端連線設定彈窗（支援貼上 Firebase Config JSON 或 JS 片段即時切換雲端同步） */}

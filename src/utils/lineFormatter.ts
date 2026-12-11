@@ -5,6 +5,8 @@ import {
   KIND_META,
   SECTION_META,
   kindOf,
+  remarkOf,
+  SECTION_ORDER,
   sectionOf,
   sortByTime,
   toUnified,
@@ -134,18 +136,12 @@ export function formatSingleItemToLine(
   }
   lines.push(`⏳持續時間：${empty(u.durationLabel, '未填')}`);
 
-  // 舊資料的前置報到與律定事項 → 統一放在「備註」
-  const notes: string[] = [];
-  for (const pt of item.preTimes || []) {
-    const segs = [pt.timeStr, pt.location ? `於「${pt.location}」集合` : '', pt.reportTo ? `向${pt.reportTo}報到` : '', pt.freeText]
-      .filter(Boolean)
-      .join('，');
-    if (segs) notes.push(segs);
+  // 📝 備註（選填、多行）：有填才輸出，固定放在該筆末尾
+  const remark = remarkOf(item);
+  if (remark) {
+    const rLines = remark.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    rLines.forEach((l, i) => lines.push(i === 0 ? `📝備註：${l}` : `　${l}`));
   }
-  for (const note of item.extraNotes || []) {
-    if (note.text.trim()) notes.push(note.text.trim());
-  }
-  for (const n of notes) lines.push(`📝備註：${n}`);
 
   return lines.join('\n');
 }
@@ -168,7 +164,7 @@ export function formatDailyScheduleToLine(
   const separator = options.compact ? '\n' : '\n\n';
   const blocks: string[] = [];
   let counter = 0;
-  (['morning', 'afternoon', 'evening', 'tbd'] as DaySection[]).forEach((sec) => {
+  SECTION_ORDER.forEach((sec: DaySection) => {
     const secItems = activeItems.filter((it) => sectionOf(it) === sec);
     if (secItems.length === 0) return;
     const cards = secItems.map((it) => {

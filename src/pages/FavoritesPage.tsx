@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Plus, Trash2, Upload } from 'lucide-react';
+import { ArrowLeft, Copy, CornerDownLeft, Plus, Trash2, Upload } from 'lucide-react';
 import { CAMP_AREA_PREFIXES, UNIT_LIST, type CampAreaPrefix } from '../data/defaultSeeds';
 import {
   addStringItemToDict,
@@ -16,6 +16,7 @@ import {
 } from '../services/personalDictService';
 import type { PersonalDictionary } from '../types/schedule';
 import { copyText } from '../utils/clipboard';
+import { setPendingPick, type FavPick, type FavReturn } from '../utils/favBridge';
 import { formatDuration, KIND_META } from '../utils/unified';
 
 type Tab = 'people' | 'vehicles' | 'items' | 'locations' | 'carry';
@@ -27,23 +28,58 @@ const addBtnCls =
 const delBtnCls =
   'inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-sm font-bold text-red-700 hover:bg-red-50';
 
-const ListRow: React.FC<{ children: React.ReactNode; onDelete: () => void; label: string }> = ({
-  children,
-  onDelete,
-  label,
-}) => (
-  <li className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
-    <div className="min-w-0 flex-1 break-words text-sm">{children}</div>
-    <button type="button" onClick={onDelete} aria-label={`刪除 ${label}`} className={delBtnCls}>
-      <Trash2 className="h-4 w-4" aria-hidden="true" />
-      刪除
-    </button>
+type PickBtn = { text: string; pick: FavPick };
+
+const ListRow: React.FC<{
+  children: React.ReactNode;
+  onDelete: () => void;
+  label: string;
+  picks?: PickBtn[];
+  onPick?: (p: FavPick) => void;
+}> = ({ children, onDelete, label, picks, onPick }) => (
+  <li className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+    <div className="flex items-center justify-between gap-2">
+      <div className="min-w-0 flex-1 break-words text-sm">{children}</div>
+      <button type="button" onClick={onDelete} aria-label={`刪除 ${label}`} className={delBtnCls}>
+        <Trash2 className="h-4 w-4" aria-hidden="true" />
+        刪除
+      </button>
+    </div>
+    {picks && onPick && (
+      <div className="mt-1.5 flex flex-wrap gap-1.5">
+        {picks.map((b) => (
+          <button
+            key={b.text}
+            type="button"
+            onClick={() => onPick(b.pick)}
+            aria-label={`${b.text}：${label}`}
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-amber-400 px-3.5 text-sm font-extrabold text-amber-950 hover:bg-amber-300"
+          >
+            <CornerDownLeft className="h-4 w-4" aria-hidden="true" />
+            {b.text}
+          </button>
+        ))}
+      </div>
+    )}
   </li>
 );
 
-export const FavoritesPage: React.FC = () => {
+interface FavoritesPageProps {
+  /** 從新增表單按「＋常用」進來：可挑一項帶回表單 */
+  pickFor?: FavReturn | null;
+  onPicked?: () => void;
+  onBack?: () => void;
+}
+
+export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, onPicked, onBack }) => {
   const [dict, setDict] = useState<PersonalDictionary>(() => getPersonalDictionary());
-  const [tab, setTab] = useState<Tab>('people');
+  const [tab, setTab] = useState<Tab>(() => (pickFor && (getPersonalDictionary().savedItems || []).length ? 'items' : 'people'));
+  const picking = Boolean(pickFor);
+  const handlePick = (p: FavPick) => {
+    setPendingPick(p);
+    onPicked?.();
+  };
+  const pickProps = (picks: PickBtn[]) => (picking ? { picks, onPick: handlePick } : {});
   const [msg, setMsg] = useState('');
 
   // 表單狀態
@@ -76,10 +112,26 @@ export const FavoritesPage: React.FC = () => {
 
   return (
     <div className="space-y-3 pb-28 md:pb-10">
+      {picking && (
+        <section
+          aria-label="挑選常用帶回表單"
+          className="sticky top-[3.6rem] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 shadow-card"
+        >
+          <p className="text-sm font-extrabold text-amber-950">挑一項按「帶入」，會自動回到剛才的表單（已填的內容都還在）</p>
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white"
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            返回表單
+          </button>
+        </section>
+      )}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
         <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">⭐ 常用儲存</h1>
         <p className="text-sm text-slate-600">
-          存好的人員、車輛、行程、地點，新增行程時會出現在每個欄位下方的「快選」，點一下就帶入。
+          存好的人員、車輛、行程、地點、物品。新增／編輯行程時按表單上方「＋常用」來這裡，按「帶入」就填進表單；手填過的內容也會在輸入時出現提示。
         </p>
         <div role="group" aria-label="常用分類" className="mt-3 grid grid-cols-3 gap-1.5 sm:grid-cols-5">
           {tabs.map((t) => (
@@ -152,7 +204,16 @@ export const FavoritesPage: React.FC = () => {
           </form>
           <ul className="space-y-1.5">
             {dict.people.map((p) => (
-              <ListRow key={p.rankName} label={p.rankName} onDelete={() => removePersonFromDict(p.rankName)}>
+              <ListRow
+                key={p.rankName}
+                label={p.rankName}
+                onDelete={() => removePersonFromDict(p.rankName)}
+                {...pickProps([
+                  { text: '當承辦人', pick: { type: 'person', name: p.rankName, role: 'convenor' } },
+                  { text: '當主持長官', pick: { type: 'person', name: p.rankName, role: 'host' } },
+                  { text: '加入與會', pick: { type: 'person', name: p.rankName, role: 'attendee' } },
+                ])}
+              >
                 <strong>{p.rankName}</strong>
                 {p.unit && <span className="ml-2 text-slate-600">{p.unit}</span>}
                 {p.phone && <span className="ml-2 font-mono text-slate-600">{p.phone}</span>}
@@ -223,7 +284,12 @@ export const FavoritesPage: React.FC = () => {
           </form>
           <ul className="space-y-1.5">
             {dict.vehicles.map((v) => (
-              <ListRow key={v.plate} label={v.plate} onDelete={() => removeVehicleFromDict(v.plate)}>
+              <ListRow
+                key={v.plate}
+                label={v.plate}
+                onDelete={() => removeVehicleFromDict(v.plate)}
+                {...pickProps([{ text: '帶入派車', pick: { type: 'vehicle', plate: v.plate } }])}
+              >
                 <strong className="font-mono">
                   {v.icon}
                   {v.plate}
@@ -240,7 +306,7 @@ export const FavoritesPage: React.FC = () => {
       {tab === 'items' && (
         <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
           <p className="text-xs text-slate-600">
-            在「新增」或工管表卡片按「⭐ 存成常用」即可加入；新增時最上方「套用常用行程」一鍵帶入全部欄位。
+            在工管表卡片按「⭐ 存常用」即可加入；新增時按「＋常用」→ 這裡按「帶入」，一次填好全部欄位（時間、人員請再確認）。
           </p>
           {(dict.savedItems || []).length === 0 ? (
             <p className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-sm text-slate-500">
@@ -251,7 +317,12 @@ export const FavoritesPage: React.FC = () => {
               {(dict.savedItems || []).map((t) => {
                 const k = t.item.kind ?? 'task';
                 return (
-                  <ListRow key={t.id} label={t.name} onDelete={() => removeSavedItem(t.id)}>
+                  <ListRow
+                    key={t.id}
+                    label={t.name}
+                    onDelete={() => removeSavedItem(t.id)}
+                    {...pickProps([{ text: '帶入整筆', pick: { type: 'template', id: t.id } }])}
+                  >
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className={`rounded-full px-2 py-0.5 text-xs font-bold ring-1 ${KIND_META[k].badge}`}>
                         {KIND_META[k].icon}
@@ -317,7 +388,12 @@ export const FavoritesPage: React.FC = () => {
           </form>
           <ul className="space-y-1.5">
             {dict.locations.map((l) => (
-              <ListRow key={l} label={l} onDelete={() => removeStringItemFromDict('locations', l)}>
+              <ListRow
+                key={l}
+                label={l}
+                onDelete={() => removeStringItemFromDict('locations', l)}
+                {...pickProps([{ text: '帶入地點', pick: { type: 'location', value: l } }])}
+              >
                 {l}
               </ListRow>
             ))}
@@ -349,7 +425,12 @@ export const FavoritesPage: React.FC = () => {
           </form>
           <ul className="space-y-1.5">
             {dict.materialsAndRules.map((c) => (
-              <ListRow key={c} label={c} onDelete={() => removeStringItemFromDict('materialsAndRules', c)}>
+              <ListRow
+                key={c}
+                label={c}
+                onDelete={() => removeStringItemFromDict('materialsAndRules', c)}
+                {...pickProps([{ text: '帶入物品', pick: { type: 'carry', value: c } }])}
+              >
                 {c}
               </ListRow>
             ))}

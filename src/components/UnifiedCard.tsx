@@ -3,7 +3,7 @@ import { Check, Copy, Pencil, Phone, Star, Trash2 } from 'lucide-react';
 import type { ScheduleItem } from '../types/schedule';
 import { copyText } from '../utils/clipboard';
 import { formatLocationsSmart, formatSingleItemToLine } from '../utils/lineFormatter';
-import { KIND_META, toUnified } from '../utils/unified';
+import { hhmmToInput, inputToHhmm, isTimeUnconfirmed, KIND_META, remarkOf, toUnified } from '../utils/unified';
 
 interface UnifiedCardProps {
   item: ScheduleItem;
@@ -12,6 +12,15 @@ interface UnifiedCardProps {
   onEdit?: (item: ScheduleItem) => void;
   onDelete?: (item: ScheduleItem) => void;
   onSaveFavorite?: (item: ScheduleItem) => void;
+  /** 拖曳把手（放在左側時間欄最上方） */
+  handle?: React.ReactNode;
+  /** 拖曳後尚未存檔的新時間 */
+  pendingTime?: {
+    startTime: string;
+    isTBD: boolean;
+    originalLabel: string;
+    onChange: (next: { startTime: string; isTBD: boolean }) => void;
+  };
 }
 
 const Row: React.FC<{ label: string; icon: string; children: React.ReactNode; muted?: boolean }> = ({
@@ -41,8 +50,13 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   onEdit,
   onDelete,
   onSaveFavorite,
+  handle,
+  pendingTime,
 }) => {
   const u = toUnified(item);
+  const remark = remarkOf(item);
+  const showStart = pendingTime ? pendingTime.startTime : item.startTime;
+  const showTbd = pendingTime ? pendingTime.isTBD : item.isTBD;
   const meta = KIND_META[u.kind];
   const [copied, setCopied] = useState(false);
   const locText = formatLocationsSmart(u.locations, item.routeMode === 'route' ? ' ➡️ ' : '、');
@@ -68,13 +82,20 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           u.kind === 'meeting' ? 'bg-indigo-50' : 'bg-slate-50'
         }`}
       >
+        {handle}
         <span className="font-mono text-xs font-bold text-slate-400">#{index}</span>
-        {item.isTBD || !item.startTime ? (
-          <span className="text-sm font-extrabold text-amber-700">待定</span>
+        {showTbd || !showStart ? (
+          <span className="text-sm font-extrabold text-amber-700">
+            {!pendingTime && isTimeUnconfirmed(item) ? '待確認' : '待定'}
+          </span>
         ) : (
           <>
-            <span className="font-mono text-lg font-extrabold leading-tight text-slate-900">{item.startTime}</span>
-            {u.endTime && (
+            <span
+              className={`font-mono text-lg font-extrabold leading-tight ${pendingTime ? 'rounded bg-amber-200 px-1 text-amber-950' : 'text-slate-900'}`}
+            >
+              {showStart}
+            </span>
+            {!pendingTime && u.endTime && (
               <span className="font-mono text-xs font-bold text-slate-500">至 {u.endTime}</span>
             )}
           </>
@@ -91,6 +112,39 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             {item.title || '（未填名稱）'}
           </h3>
         </div>
+
+        {pendingTime && (
+          <div className="mt-2 space-y-1.5 rounded-xl border-2 border-amber-300 bg-amber-50 p-2.5 print:hidden">
+            <p className="text-sm font-extrabold text-amber-950">
+              🕘 拖曳後的新時間（原：{pendingTime.originalLabel}）
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor={`pt-${item.id}`} className="visually-hidden">
+                新的開始時間
+              </label>
+              <input
+                id={`pt-${item.id}`}
+                type="time"
+                step={300}
+                disabled={pendingTime.isTBD}
+                value={hhmmToInput(pendingTime.startTime)}
+                onChange={(e) => pendingTime.onChange({ startTime: inputToHhmm(e.target.value), isTBD: false })}
+                className="min-h-[44px] rounded-lg border border-amber-400 bg-white px-2 font-mono text-base font-bold disabled:bg-slate-100"
+              />
+              <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 text-sm font-bold text-amber-950">
+                <input
+                  type="checkbox"
+                  checked={pendingTime.isTBD}
+                  onChange={(e) =>
+                    pendingTime.onChange({ startTime: pendingTime.startTime || item.startTime, isTBD: e.target.checked })
+                  }
+                  className="h-5 w-5 accent-amber-600"
+                />
+                時間待定
+              </label>
+            </div>
+          </div>
+        )}
 
         <dl className="mt-2">
           <Row icon="🕘" label="時間">
@@ -155,16 +209,10 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           </Row>
         </dl>
 
-        {(item.extraNotes?.length > 0 || item.preTimes?.length > 0) && (
-          <div className="mt-1.5 space-y-0.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-950">
-            {item.preTimes.map((pt) => (
-              <div key={pt.id}>
-                📝 {[pt.timeStr, pt.location, pt.reportTo ? `向${pt.reportTo}報到` : '', pt.freeText].filter(Boolean).join('，')}
-              </div>
-            ))}
-            {item.extraNotes.map((n, i) => (
-              <div key={i}>📝 {n.text}</div>
-            ))}
+        {remark && (
+          <div className="mt-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-sm text-amber-950">
+            <span className="font-bold">📝 備註：</span>
+            <span className="whitespace-pre-wrap break-words">{remark}</span>
           </div>
         )}
 

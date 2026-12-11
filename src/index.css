@@ -104,3 +104,18 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* 拖曳把手：只有把手禁止瀏覽器捲動手勢，卡片其他地方照常捲動 */
+.reorder-handle {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  cursor: grab;
+}
+.reorder-dragging,
+.reorder-dragging * {
+  cursor: grabbing !important;
+  -webkit-user-select: none;
+  user-select: none;
+}

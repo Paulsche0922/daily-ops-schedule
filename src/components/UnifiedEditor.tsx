@@ -1,24 +1,19 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp, Plus, Star, Trash2, X } from 'lucide-react';
-import {
-  CAMP_AREA_PREFIXES,
-  CAMP_SUB_LOCATIONS,
-  DEFAULT_DOCUMENTS,
-  UNIT_LIST,
-  type CampAreaPrefix,
-} from '../data/defaultSeeds';
+import { CAMP_AREA_PREFIXES, UNIT_LIST, type CampAreaPrefix } from '../data/defaultSeeds';
 import {
   addStringItemToDict,
   getPersonalDictionary,
   subscribePersonalDictionary,
   upsertPersonInDict,
-  upsertSavedItem,
   upsertVehicleInDict,
 } from '../services/personalDictService';
 import type { ItemKind, PersonalDictionary, SavedItemTemplate, ScheduleItem, VehicleEntry } from '../types/schedule';
 import { checkCandidateConflicts, normalizePersonKey } from '../utils/conflictEngine';
 import { formatSingleItemToLine, getSmartLocationLabels } from '../utils/lineFormatter';
+import { takePendingPick, type FavPick } from '../utils/favBridge';
 import {
+  clearTimeConfirmWarnings,
   computeEndTime,
   formatDuration,
   hhmmToInput,
@@ -32,25 +27,10 @@ import { ModalDialog } from './ModalDialog';
 // ───────────────────────── 共用樣式 ─────────────────────────
 const inputCls =
   'min-h-[48px] w-full rounded-xl border border-slate-400 bg-white px-3 text-base text-slate-900 placeholder:text-slate-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-600';
-const chipCls =
-  'inline-flex min-h-[40px] items-center gap-1 rounded-full border border-slate-300 bg-slate-50 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-100 active:bg-slate-200';
 const addBtnCls =
   'inline-flex min-h-[48px] shrink-0 items-center gap-1 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-800';
 
 const CAMP_PREFIX_RE = /^(南埔營區|復興北營區|大埔營區|內灣營區|營外地區)\s*[－\-—:：]/;
-const HOST_PRESETS = ['營長', '副營長', '營輔導長', '參謀主任', '參謀長', '政戰主任', '各連連長', '砲測副指揮官'];
-const ATTENDEE_PRESETS = ['各連連長', '各連輔導長', '各連士官長', '各連值星官', '營部參謀', '全營官兵'];
-const TIME_PRESETS = ['0800', '0830', '0900', '1000', '1330', '1400'];
-const DURATION_PRESETS: { label: string; mins: number }[] = [
-  { label: '30分', mins: 30 },
-  { label: '1小時', mins: 60 },
-  { label: '1.5小時', mins: 90 },
-  { label: '2小時', mins: 120 },
-  { label: '3小時', mins: 180 },
-  { label: '半天', mins: 240 },
-  { label: '全天', mins: 480 },
-];
-
 function isImeComposing(e: React.KeyboardEvent): boolean {
   return e.nativeEvent.isComposing || e.keyCode === 229;
 }
@@ -124,6 +104,11 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
     documents: [],
     tools: [],
     uniforms: [],
+    // 備註：新欄位取代舊的前置報到／律定事項（編輯時已轉入備註欄）
+    remark: (v.remark || '').replace(/\s+$/, ''),
+    preTimes: typeof v.remark === 'string' ? [] : v.preTimes,
+    extraNotes: typeof v.remark === 'string' ? [] : v.extraNotes,
+    diagnosticWarnings: v.isTBD ? v.diagnosticWarnings : clearTimeConfirmWarnings(v.diagnosticWarnings),
     reviewStatus: 'approved',
     isEnabled: true,
     updatedAt: Date.now(),
@@ -150,13 +135,14 @@ export function buildSavedTemplate(item: ScheduleItem): SavedItemTemplate {
       carryItems: f.carryItems,
       needVehicle: f.needVehicle,
       vehicleGroups: f.vehicleGroups,
+      remark: f.remark,
     },
   };
 }
 
 // ───────────────────────── 小元件 ─────────────────────────
 const FieldCard: React.FC<{
-  num: number;
+  num?: number;
   label: string;
   htmlFor?: string;
   hint?: string;
@@ -164,12 +150,14 @@ const FieldCard: React.FC<{
 }> = ({ num, label, htmlFor, hint, children }) => (
   <section className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
     <div className="flex items-center gap-2">
-      <span
-        aria-hidden="true"
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-600 font-mono text-sm font-bold text-white"
-      >
-        {num}
-      </span>
+      {num !== undefined && (
+        <span
+          aria-hidden="true"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-600 font-mono text-sm font-bold text-white"
+        >
+          {num}
+        </span>
+      )}
       {htmlFor ? (
         <label htmlFor={htmlFor} className="text-base font-extrabold text-slate-900">
           {label}
@@ -182,38 +170,6 @@ const FieldCard: React.FC<{
     {children}
   </section>
 );
-
-const QuickChips: React.FC<{
-  title?: string;
-  options: string[];
-  onPick: (v: string) => void;
-  render?: (v: string) => React.ReactNode;
-  limit?: number;
-}> = ({ title = '快選', options, onPick, render, limit = 6 }) => {
-  const [showAll, setShowAll] = useState(false);
-  if (options.length === 0) return null;
-  const shown = showAll ? options : options.slice(0, limit);
-  return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      <span className="text-xs font-bold text-slate-500">{title}：</span>
-      {shown.map((opt) => (
-        <button key={opt} type="button" onClick={() => onPick(opt)} className={chipCls}>
-          {render ? render(opt) : opt}
-        </button>
-      ))}
-      {options.length > limit && (
-        <button
-          type="button"
-          onClick={() => setShowAll((v) => !v)}
-          aria-expanded={showAll}
-          className="min-h-[40px] px-2 text-xs font-bold text-emerald-700 underline"
-        >
-          {showAll ? '收合' : `更多（+${options.length - limit}）`}
-        </button>
-      )}
-    </div>
-  );
-};
 
 const TagList: React.FC<{
   values: string[];
@@ -250,8 +206,8 @@ const TagInput: React.FC<{
   values: string[];
   onChange: (next: string[]) => void;
   placeholder: string;
-  suggestions: string[];
-}> = ({ id, values, onChange, placeholder, suggestions }) => {
+  listId?: string;
+}> = ({ id, values, onChange, placeholder, listId }) => {
   const [text, setText] = useState('');
   const add = (raw = text) => {
     const parts = splitMulti(raw);
@@ -275,6 +231,8 @@ const TagInput: React.FC<{
             }
           }}
           enterKeyHint="done"
+          list={listId}
+          autoComplete="off"
           placeholder={placeholder}
           className={inputCls}
         />
@@ -284,10 +242,6 @@ const TagInput: React.FC<{
         </button>
       </div>
       <TagList values={values} onRemove={(i) => onChange(values.filter((_, idx) => idx !== i))} />
-      <QuickChips
-        options={suggestions.filter((s) => !values.includes(s))}
-        onPick={(v) => onChange([...values, v])}
-      />
     </div>
   );
 };
@@ -301,6 +255,8 @@ export interface UnifiedEditorFormProps {
   onSubmit: (finalItem: ScheduleItem) => Promise<void> | void;
   onCancel?: () => void;
   inModal?: boolean;
+  /** 「＋常用」：前往常用儲存（由父層保存草稿並切換頁面） */
+  onOpenFavorites?: () => void;
 }
 
 export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
@@ -311,6 +267,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   onSubmit,
   onCancel,
   inModal = false,
+  onOpenFavorites,
 }) => {
   const uid = useId();
   const [dict, setDict] = useState<PersonalDictionary>(() => getPersonalDictionary());
@@ -396,9 +353,12 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
         : { plate }
     );
   };
-  const addDictVehicle = (plate: string) => {
+  const addDictVehicle = (plate: string, turnOnNeed = false) => {
     const hit = dict.vehicles.find((x) => x.plate === plate);
-    if (!hit || vehicles.some((v) => v.plate.toUpperCase() === plate.toUpperCase())) return;
+    if (!hit || vehicles.some((v) => v.plate.toUpperCase() === plate.toUpperCase())) {
+      if (turnOnNeed && !value.needVehicle) patch({ needVehicle: true });
+      return;
+    }
     const emptyIdx = vehicles.findIndex((v) => !v.plate.trim());
     const entry = blankVehicle({
       plate: hit.plate,
@@ -408,11 +368,8 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       operatingUnit: hit.custodianUnit,
       note: hit.note,
     });
-    if (emptyIdx >= 0) {
-      setVehicleList(vehicles.map((v, i) => (i === emptyIdx ? { ...entry, id: v.id } : v)));
-    } else {
-      setVehicleList([...vehicles, entry]);
-    }
+    const list = emptyIdx >= 0 ? vehicles.map((v, i) => (i === emptyIdx ? { ...entry, id: v.id } : v)) : [...vehicles, entry];
+    onChange({ ...withVehicles(value, list), needVehicle: turnOnNeed ? true : value.needVehicle });
   };
 
   // ── 常用行程套用 ──
@@ -436,14 +393,49 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     showFlash(`已帶入常用行程「${t.name}」，請確認時間與人員`);
   };
 
-  const handleSaveFavorite = () => {
-    if (!value.title.trim()) {
-      setErrors(['請先填寫名稱，才能存成常用行程']);
-      return;
+  // ── 從「常用儲存」挑選後帶回 ──
+  const applyPick = (pick: FavPick) => {
+    switch (pick.type) {
+      case 'template': {
+        const t = (dict.savedItems || []).find((x) => x.id === pick.id);
+        if (t) applyTemplate(t);
+        break;
+      }
+      case 'person': {
+        const hit = dict.people.find((x) => x.rankName === pick.name);
+        if (pick.role === 'convenor') {
+          setConvenor({ rankName: pick.name, unit: hit?.unit, phone: hit?.phone });
+        } else if (pick.role === 'host') {
+          patch({ host: { ...value.host, rankName: pick.name } });
+        } else {
+          patch({ attendees: Array.from(new Set([...(value.attendees || []), pick.name])) });
+        }
+        showFlash(`已帶入「${pick.name}」`);
+        break;
+      }
+      case 'vehicle':
+        addDictVehicle(pick.plate, true);
+        showFlash(`已帶入車號「${pick.plate}」`);
+        break;
+      case 'location':
+        addLocation(pick.value, null);
+        showFlash(`已帶入地點「${pick.value}」`);
+        break;
+      case 'carry':
+        patch({ carryItems: Array.from(new Set([...(value.carryItems || []), pick.value])) });
+        showFlash(`已帶入「${pick.value}」`);
+        break;
+      default:
+        break;
     }
-    upsertSavedItem(buildSavedTemplate(value));
-    showFlash(`⭐ 已存成常用行程「${value.title.trim()}」`);
   };
+
+  useEffect(() => {
+    const pick = takePendingPick();
+    if (pick) applyPick(pick);
+    // 只在表單掛載時處理一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const learnToDict = (f: ScheduleItem) => {
     for (const loc of f.locations) addStringItemToDict('locations', loc);
@@ -486,11 +478,21 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     }
   };
 
+  // 只用「常用儲存」裡自己存的資料做輸入提示（不放內建快選）
   const people = dict.people.map((p) => p.rankName);
-  const savedItems = dict.savedItems || [];
-  const campSpots = CAMP_SUB_LOCATIONS[camp] || [];
   const locLabels = getSmartLocationLabels(value.locations);
-  const carrySuggestions = Array.from(new Set([...dict.materialsAndRules, ...DEFAULT_DOCUMENTS, ...dict.uniforms]));
+  const campSpots = Array.from(
+    new Set(
+      dict.locations
+        .map((l) => {
+          const m = l.match(CAMP_PREFIX_RE);
+          if (m) return m[1] === camp ? l.slice(m[0].length).trim() : '';
+          return camp === '營外地區' ? l : '';
+        })
+        .filter(Boolean)
+    )
+  );
+  const carrySuggestions = Array.from(new Set([...dict.materialsAndRules, ...dict.uniforms]));
 
   return (
     <form
@@ -512,6 +514,16 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       <datalist id={`${uid}-vehicles`}>
         {dict.vehicles.map((v) => (
           <option key={v.plate} value={v.plate}>{`${v.custodianUnit}保管`}</option>
+        ))}
+      </datalist>
+      <datalist id={`${uid}-spots`}>
+        {campSpots.map((sp) => (
+          <option key={sp} value={sp} />
+        ))}
+      </datalist>
+      <datalist id={`${uid}-carry`}>
+        {carrySuggestions.map((c) => (
+          <option key={c} value={c} />
         ))}
       </datalist>
 
@@ -562,17 +574,17 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           />
         </div>
 
-        {savedItems.length > 0 && (
-          <QuickChips
-            title="⭐ 套用常用行程"
-            options={savedItems.map((s) => s.id)}
-            render={(id) => savedItems.find((s) => s.id === id)?.name}
-            onPick={(id) => {
-              const t = savedItems.find((s) => s.id === id);
-              if (t) applyTemplate(t);
-            }}
-            limit={4}
-          />
+        {onOpenFavorites && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2 ring-1 ring-amber-200">
+            <p className="text-xs font-semibold text-amber-900">要用存好的人員、車輛、行程、地點？</p>
+            <button
+              type="button"
+              onClick={onOpenFavorites}
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border-2 border-amber-400 bg-white px-4 text-sm font-extrabold text-amber-900 hover:bg-amber-100"
+            >
+              <Star className="h-4 w-4" aria-hidden="true" />＋常用
+            </button>
+          </div>
         )}
       </section>
 
@@ -603,9 +615,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             </span>
           )}
         </div>
-        {!value.isTBD && (
-          <QuickChips options={TIME_PRESETS} onPick={(t) => patch({ startTime: t })} />
-        )}
       </FieldCard>
 
       {/* 2 地點 */}
@@ -644,6 +653,8 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                 }
               }}
               enterKeyHint="done"
+              list={`${uid}-spots`}
+              autoComplete="off"
               placeholder={camp === '營外地區' ? '例：新竹火車站前站' : '例：104營舍前集合場'}
               className={inputCls}
             />
@@ -673,17 +684,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           </label>
         )}
 
-        <QuickChips
-          title={`${camp}快選`}
-          options={campSpots.filter((s) => !value.locations.includes(`${camp}－${s}`))}
-          onPick={(s) => addLocation(s)}
-        />
-        <QuickChips
-          title="常用地點"
-          options={dict.locations.filter((l) => !value.locations.includes(l))}
-          onPick={(l) => addLocation(l, null)}
-          limit={4}
-        />
       </FieldCard>
 
       {/* 3 主持長官 */}
@@ -693,12 +693,10 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           type="text"
           value={value.host?.rankName || ''}
           onChange={(e) => patch({ host: { ...value.host, rankName: e.target.value } })}
+          list={`${uid}-people`}
+          autoComplete="off"
           placeholder="例：營長（沒有可留空）"
           className={inputCls}
-        />
-        <QuickChips
-          options={HOST_PRESETS}
-          onPick={(h) => patch({ host: { ...value.host, rankName: h } })}
         />
       </FieldCard>
 
@@ -753,15 +751,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             />
           </div>
         </div>
-        <QuickChips
-          title="常用人員"
-          options={people}
-          onPick={(name) => {
-            const hit = dict.people.find((x) => x.rankName === name);
-            setConvenor({ rankName: name, unit: hit?.unit, phone: hit?.phone });
-          }}
-          limit={4}
-        />
       </FieldCard>
 
       {/* 5 與會人員 */}
@@ -771,7 +760,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           values={value.attendees || []}
           onChange={(next) => patch({ attendees: next })}
           placeholder="例：各連連長、上士陳嘉瑋"
-          suggestions={Array.from(new Set([...ATTENDEE_PRESETS, ...people]))}
+          listId={`${uid}-people`}
         />
       </FieldCard>
 
@@ -782,7 +771,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           values={value.carryItems || []}
           onChange={(next) => patch({ carryItems: next })}
           placeholder="例：筆記本、會議資料"
-          suggestions={carrySuggestions}
+          listId={`${uid}-carry`}
         />
       </FieldCard>
 
@@ -926,18 +915,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
               <Plus className="h-4 w-4" aria-hidden="true" />
               再加一台車
             </button>
-            <QuickChips
-              title="常用車輛"
-              options={dict.vehicles
-                .map((d) => d.plate)
-                .filter((p) => !vehicles.some((v) => v.plate.toUpperCase() === p.toUpperCase()))}
-              render={(p) => {
-                const d = dict.vehicles.find((x) => x.plate === p);
-                return `${d?.icon || '🚗'}${p}（${d?.custodianUnit || ''}）`;
-              }}
-              onPick={addDictVehicle}
-              limit={4}
-            />
           </div>
         )}
       </FieldCard>
@@ -968,10 +945,17 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             </span>
           ) : null}
         </div>
-        <QuickChips
-          options={DURATION_PRESETS.map((d) => d.label)}
-          onPick={(label) => patch({ durationMinutes: DURATION_PRESETS.find((d) => d.label === label)?.mins })}
-          limit={7}
+      </FieldCard>
+
+      {/* 備註（選填、多行） */}
+      <FieldCard label="備註（選填）" htmlFor={`${uid}-remark`} hint="可換行輸入多行；有填才會放在這筆輸出文字的最後。">
+        <textarea
+          id={`${uid}-remark`}
+          rows={3}
+          value={value.remark || ''}
+          onChange={(e) => onChange({ ...value, remark: e.target.value })}
+          placeholder={'例：0750 於集合場完成集合\n著運動服、攜帶水壺'}
+          className="min-h-[96px] w-full rounded-xl border border-slate-400 bg-white p-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-600"
         />
       </FieldCard>
 
@@ -1051,14 +1035,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           >
             {submitting ? '儲存中…' : submitLabel}
           </button>
-          <button
-            type="button"
-            onClick={handleSaveFavorite}
-            className="inline-flex min-h-[52px] items-center gap-1.5 rounded-xl border-2 border-amber-300 bg-amber-50 px-4 text-sm font-extrabold text-amber-900 hover:bg-amber-100"
-          >
-            <Star className="h-4 w-4" aria-hidden="true" />
-            存成常用
-          </button>
           {onCancel && (
             <button
               type="button"
@@ -1083,7 +1059,8 @@ export const UnifiedEditorModal: React.FC<{
   submitLabel?: string;
   onClose: () => void;
   onSave: (finalItem: ScheduleItem) => Promise<void>;
-}> = ({ open, initialItem, dayItems, title, submitLabel = '💾 儲存', onClose, onSave }) => {
+  onOpenFavorites?: (draft: ScheduleItem) => void;
+}> = ({ open, initialItem, dayItems, title, submitLabel = '💾 儲存', onClose, onSave, onOpenFavorites }) => {
   const [draft, setDraft] = useState<ScheduleItem | null>(null);
 
   useEffect(() => {
@@ -1104,6 +1081,7 @@ export const UnifiedEditorModal: React.FC<{
           }}
           onCancel={onClose}
           inModal
+          onOpenFavorites={onOpenFavorites ? () => onOpenFavorites(draft) : undefined}
         />
       )}
     </ModalDialog>

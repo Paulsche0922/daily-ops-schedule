@@ -118,6 +118,7 @@ export interface ScheduleItem {
   attendees?: string[];       // 與會人員
   carryItems?: string[];      // 攜帶物品
   needVehicle?: boolean;      // 是否需要派車（true 時列出 vehicleGroups 車輛）
+  remark?: string;            // 📝 備註（選填、多行；輸出放在該筆末尾）
   createdAt: number;
   updatedAt: number;
 }

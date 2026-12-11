@@ -25,6 +25,49 @@ export interface UnifiedView {
   vehicles: VehicleEntry[];
 }
 
+/** 貼上匯入時「認不出時間」的標記（存在 diagnosticWarnings，不猜時間） */
+export const TIME_CONFIRM_FLAG = '時間待確認';
+const RAW_TIME_PREFIX = '原文時間：';
+
+export function isTimeUnconfirmed(item: Pick<ScheduleItem, 'isTBD' | 'diagnosticWarnings'>): boolean {
+  return Boolean(item.isTBD && item.diagnosticWarnings?.includes(TIME_CONFIRM_FLAG));
+}
+
+export function rawTimeOf(item: Pick<ScheduleItem, 'diagnosticWarnings'>): string {
+  const hit = item.diagnosticWarnings?.find((w) => w.startsWith(RAW_TIME_PREFIX));
+  return hit ? hit.slice(RAW_TIME_PREFIX.length) : '';
+}
+
+export function buildTimeConfirmWarnings(rawTime: string): string[] {
+  return rawTime.trim() ? [TIME_CONFIRM_FLAG, `${RAW_TIME_PREFIX}${rawTime.trim()}`] : [TIME_CONFIRM_FLAG];
+}
+
+/** 有了明確時間後，清掉「待確認」相關標記 */
+export function clearTimeConfirmWarnings(list: string[] | undefined): string[] {
+  return (list || []).filter((w) => w !== TIME_CONFIRM_FLAG && !w.startsWith(RAW_TIME_PREFIX));
+}
+
+/** 舊資料的前置報到／律定事項（轉成備註文字） */
+export function legacyNoteLines(item: ScheduleItem): string[] {
+  const notes: string[] = [];
+  for (const pt of item.preTimes || []) {
+    const segs = [pt.timeStr, pt.location ? `於「${pt.location}」集合` : '', pt.reportTo ? `向${pt.reportTo}報到` : '', pt.freeText]
+      .filter(Boolean)
+      .join('，');
+    if (segs) notes.push(segs);
+  }
+  for (const note of item.extraNotes || []) {
+    if (note.text?.trim()) notes.push(note.text.trim());
+  }
+  return notes;
+}
+
+/** 取得備註（新欄位優先，沒有則沿用舊資料的律定事項） */
+export function remarkOf(item: ScheduleItem): string {
+  if (typeof item.remark === 'string') return item.remark.trim();
+  return legacyNoteLines(item).join('\n');
+}
+
 const MEETING_TITLE_RE = /會議|會報|協調會|講習|座談|簡報|檢討會|說明會|研討/;
 
 export function kindOf(item: Pick<ScheduleItem, 'kind' | 'categoryIcon' | 'title'>): ItemKind {
@@ -116,7 +159,13 @@ export function toUnified(item: ScheduleItem): UnifiedView {
   return {
     kind,
     kindLabel: KIND_META[kind].label,
-    timeLabel: item.isTBD || !item.startTime ? '時間待定' : endTime ? `${item.startTime}-${endTime}` : item.startTime,
+    timeLabel: isTimeUnconfirmed(item)
+      ? `待確認${rawTimeOf(item) ? `（原文：${rawTimeOf(item)}）` : ''}`
+      : item.isTBD || !item.startTime
+        ? '時間待定'
+        : endTime
+          ? `${item.startTime}-${endTime}`
+          : item.startTime,
     startTime: item.startTime,
     endTime,
     durationMinutes: duration,
@@ -136,29 +185,49 @@ export function toUnified(item: ScheduleItem): UnifiedView {
 /** 依時間把行程分段：上午／下午／晚上／時間待定 */
 export type DaySection = 'morning' | 'afternoon' | 'evening' | 'tbd';
 
-export const SECTION_META: Record<DaySection, { label: string; range: string }> = {
-  morning: { label: '上午', range: '0000-1159' },
-  afternoon: { label: '下午', range: '1200-1759' },
-  evening: { label: '晚上', range: '1800-2359' },
-  tbd: { label: '時間待定', range: '' },
+export const SECTION_META: Record<
+  DaySection,
+  { label: string; range: string; min: string; max: string; defaultStart: string }
+> = {
+  morning: { label: '上午', range: '0000-1159', min: '0000', max: '1159', defaultStart: '0800' },
+  afternoon: { label: '下午', range: '1200-1759', min: '1200', max: '1759', defaultStart: '1300' },
+  evening: { label: '晚上', range: '1800-2359', min: '1800', max: '2359', defaultStart: '1900' },
+  tbd: { label: '時間待定／待確認', range: '', min: '', max: '', defaultStart: '' },
 };
 
-export function sectionOf(item: ScheduleItem): DaySection {
-  if (item.isTBD || !/^\d{4}$/.test(item.startTime)) return 'tbd';
-  if (item.startTime < '1200') return 'morning';
-  if (item.startTime < '1800') return 'afternoon';
+export const SECTION_ORDER: DaySection[] = ['morning', 'afternoon', 'evening', 'tbd'];
+
+export function sectionOfTime(startTime: string, isTBD: boolean): DaySection {
+  if (isTBD || !/^\d{4}$/.test(startTime)) return 'tbd';
+  if (startTime < '1200') return 'morning';
+  if (startTime < '1800') return 'afternoon';
   return 'evening';
 }
 
-/** 嚴格依時間排序（待定置底、同時間依 sortOrder、再依建立時間） */
+export function sectionOf(item: ScheduleItem): DaySection {
+  return sectionOfTime(item.startTime, item.isTBD);
+}
+
+/**
+ * 嚴格依時間排序（待定置底、同時間依 sortOrder（拖曳調整的先後）、再依建立時間）。
+ * 網頁顯示與 LINE／簡訊匯出共用這一個排序，確保順序完全一致。
+ */
+export function compareItems(a: ScheduleItem, b: ScheduleItem): number {
+  const aT = a.isTBD || !/^\d{4}$/.test(a.startTime) ? '9999' : a.startTime;
+  const bT = b.isTBD || !/^\d{4}$/.test(b.startTime) ? '9999' : b.startTime;
+  if (aT !== bT) return aT.localeCompare(bT);
+  if ((a.sortOrder || 0) !== (b.sortOrder || 0)) return (a.sortOrder || 0) - (b.sortOrder || 0);
+  if ((a.createdAt || 0) !== (b.createdAt || 0)) return (a.createdAt || 0) - (b.createdAt || 0);
+  return a.id.localeCompare(b.id);
+}
+
 export function sortByTime(items: ScheduleItem[]): ScheduleItem[] {
-  return [...items].sort((a, b) => {
-    const aT = a.isTBD || !/^\d{4}$/.test(a.startTime) ? '9999' : a.startTime;
-    const bT = b.isTBD || !/^\d{4}$/.test(b.startTime) ? '9999' : b.startTime;
-    if (aT !== bT) return aT.localeCompare(bT);
-    if ((a.sortOrder || 0) !== (b.sortOrder || 0)) return (a.sortOrder || 0) - (b.sortOrder || 0);
-    return (a.createdAt || 0) - (b.createdAt || 0);
-  });
+  return [...items].sort(compareItems);
+}
+
+/** 新增的行程排在同時間既有項目之後 */
+export function nextSortOrder(items: ScheduleItem[]): number {
+  return items.reduce((m, it) => Math.max(m, it.sortOrder || 0), 0) + 10;
 }
 
 export function newItemId(): string {
@@ -200,6 +269,7 @@ export function createBlankUnifiedItem(date: string, kind: ItemKind = 'task'): S
     uniforms: [],
     extraNotes: [],
     attachmentImages: [],
+    remark: '',
     createdAt: now,
     updatedAt: now,
   };
@@ -216,6 +286,7 @@ export function normalizeForEdit(item: ScheduleItem): ScheduleItem {
     attendees: [...u.attendees],
     carryItems: [...u.carryItems],
     needVehicle: u.needVehicle,
+    remark: remarkOf(item),
   };
 }
 

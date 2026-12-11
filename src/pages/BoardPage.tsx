@@ -1,19 +1,24 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-tw';
 import {
   Calendar,
   ChevronDown,
   ChevronUp,
+  ClipboardPaste,
   Copy,
   Download,
   History,
   Plus,
   Printer,
+  Save,
   Search,
   Share2,
   Shield,
+  Undo2,
 } from 'lucide-react';
+import { PasteImportModal } from '../components/PasteImportModal';
+import { ReorderList, type ReorderToken } from '../components/ReorderList';
 import { UnifiedCard } from '../components/UnifiedCard';
 import { buildSavedTemplate, UnifiedEditorModal } from '../components/UnifiedEditor';
 import { createDefaultScheduleDoc } from '../data/defaultSeeds';
@@ -29,13 +34,18 @@ import {
 } from '../services/storageService';
 import type { DailyScheduleDoc, ScheduleItem } from '../types/schedule';
 import { copyText, downloadText, shareText } from '../utils/clipboard';
+import { stashDraft, takeDraft, type FavReturn } from '../utils/favBridge';
 import { formatDailyScheduleToLine } from '../utils/lineFormatter';
 import {
+  clearTimeConfirmWarnings,
+  computeEndTime,
   createBlankUnifiedItem,
   kindOf,
   newItemId,
+  nextSortOrder,
   sectionOf,
   SECTION_META,
+  SECTION_ORDER,
   sortByTime,
   toUnified,
   type DaySection,
@@ -45,12 +55,24 @@ dayjs.locale('zh-tw');
 
 type KindFilter = 'all' | 'meeting' | 'task';
 
+type SlotTime = { startTime: string; isTBD: boolean };
+
+/** 拖曳後、尚未存檔的順序與新時間 */
+interface PendingOrder {
+  tokens: ReorderToken[];
+  times: Record<string, SlotTime>;
+  moved: string[];
+}
+
 interface BoardPageProps {
   selectedDate: string;
   onChangeDate: (d: string) => void;
+  onOpenFavorites: (where: FavReturn) => void;
 }
 
-export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate }) => {
+const isHHMM = (t: string) => /^\d{4}$/.test(t);
+
+export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate: rawChangeDate, onOpenFavorites }) => {
   const todayStr = useMemo(() => dayjs().format('YYYY-MM-DD'), []);
   const [dailyDoc, setDailyDoc] = useState<DailyScheduleDoc | null>(null);
   const [items, setItems] = useState<ScheduleItem[]>([]);
@@ -64,6 +86,27 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const [rosterOpen, setRosterOpen] = useState(false);
   const [rosterDraft, setRosterDraft] = useState<DailyScheduleDoc | null>(null);
   const [showLinePreview, setShowLinePreview] = useState(false);
+  const [pending, setPending] = useState<PendingOrder | null>(null);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [savingOrder, setSavingOrder] = useState(false);
+
+  // 從「常用儲存」帶入後回來：恢復原本編輯中的表單
+  useEffect(() => {
+    const d = takeDraft('board');
+    if (d) {
+      setEditorTitle(d.title || '✏️ 編輯行程');
+      setEditing(d.item);
+    }
+  }, []);
+
+  // 換日期時，若有未存檔的拖曳調整先確認
+  const onChangeDate = (d: string) => {
+    if (d === selectedDate) return;
+    if (pending && !window.confirm('拖曳調整的順序還沒存檔，要放棄並切換日期嗎？')) return;
+    setPending(null);
+    rawChangeDate(d);
+  };
+
 
   const stripDates = useMemo(() => {
     const arr: string[] = [];
@@ -146,6 +189,143 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const handleDownload = () => {
     downloadText(`工管表_${selectedDate}.txt`, fullText);
     flash('📄 已下載文字檔');
+  };
+
+  // ───────── 拖曳調整先後／時段 ─────────
+  const dragEnabled = kindFilter === 'all' && !keyword.trim() && activeItems.length > 0;
+  const itemById = useMemo(() => new Map(activeItems.map((it) => [it.id, it])), [activeItems]);
+
+  const baseTokens = useMemo<ReorderToken[]>(() => {
+    const arr: ReorderToken[] = [];
+    SECTION_ORDER.forEach((sec) => {
+      arr.push({ kind: 'anchor', sec });
+      activeItems.filter((it) => sectionOf(it) === sec).forEach((it) => arr.push({ kind: 'item', id: it.id }));
+    });
+    return arr;
+  }, [activeItems]);
+
+  /** 拖曳中的順序：以 pending 為主，並同步別人剛新增／刪除的項目 */
+  const tokens = useMemo<ReorderToken[]>(() => {
+    if (!pending) return baseTokens;
+    const arr = pending.tokens.filter((t) => t.kind === 'anchor' || itemById.has(t.id));
+    const present = new Set(arr.flatMap((t) => (t.kind === 'item' ? [t.id] : [])));
+    activeItems.forEach((it) => {
+      if (present.has(it.id)) return;
+      const sec = sectionOf(it);
+      const nextAnchor = arr.findIndex(
+        (t) => t.kind === 'anchor' && SECTION_ORDER.indexOf(t.sec) > SECTION_ORDER.indexOf(sec)
+      );
+      arr.splice(nextAnchor === -1 ? arr.length : nextAnchor, 0, { kind: 'item', id: it.id });
+    });
+    return arr;
+  }, [pending, baseTokens, itemById, activeItems]);
+
+  const slotOf = useCallback(
+    (id: string): SlotTime => {
+      const p = pending?.times[id];
+      if (p) return p;
+      const it = itemById.get(id);
+      if (!it) return { startTime: '', isTBD: true };
+      return { startTime: it.startTime, isTBD: it.isTBD || !isHHMM(it.startTime) };
+    },
+    [pending, itemById]
+  );
+
+  const durOf = (id: string) => {
+    const it = itemById.get(id);
+    return it ? toUnified(it).durationMinutes : null;
+  };
+
+  /** 依落點前後的項目，推算新的開始時間（同時間只調先後，不改時間） */
+  const suggestTime = (sec: DaySection, id: string, prevId: string | null, nextId: string | null): SlotTime => {
+    if (sec === 'tbd') return { startTime: '', isTBD: true };
+    const meta = SECTION_META[sec];
+    const cur = slotOf(id);
+    const prev = prevId ? slotOf(prevId) : null;
+    const next = nextId ? slotOf(nextId) : null;
+    const lo = prev && isHHMM(prev.startTime) ? prev.startTime : meta.min;
+    const hi = next && isHHMM(next.startTime) ? next.startTime : meta.max;
+    if (!cur.isTBD && isHHMM(cur.startTime) && cur.startTime >= lo && cur.startTime <= hi) {
+      return { startTime: cur.startTime, isTBD: false };
+    }
+    if (prev && prevId && isHHMM(prev.startTime)) {
+      const end = computeEndTime(prev.startTime, durOf(prevId));
+      if (end && end <= hi && end <= meta.max) return { startTime: end, isTBD: false };
+      return { startTime: prev.startTime, isTBD: false };
+    }
+    if (next && isHHMM(next.startTime)) return { startTime: next.startTime, isTBD: false };
+    return { startTime: meta.defaultStart, isTBD: false };
+  };
+
+  const handleMove = (id: string, insertIndex: number): string => {
+    const arr = tokens.filter((t) => !(t.kind === 'item' && t.id === id));
+    const at = Math.max(1, Math.min(insertIndex, arr.length));
+    arr.splice(at, 0, { kind: 'item', id });
+    let sec: DaySection = 'morning';
+    for (let i = at - 1; i >= 0; i -= 1) {
+      const t = arr[i];
+      if (t.kind === 'anchor') {
+        sec = t.sec;
+        break;
+      }
+    }
+    const prevTok = arr[at - 1];
+    const nextTok = arr[at + 1];
+    const prevId = prevTok && prevTok.kind === 'item' ? prevTok.id : null;
+    const nextId = nextTok && nextTok.kind === 'item' ? nextTok.id : null;
+    const time = suggestTime(sec, id, prevId, nextId);
+    setPending((p) => ({
+      tokens: arr,
+      times: { ...(p?.times || {}), [id]: time },
+      moved: Array.from(new Set([...(p?.moved || []), id])),
+    }));
+    // 在該時段中的第幾項
+    let pos = 0;
+    for (let i = at; i >= 0 && arr[i].kind === 'item'; i -= 1) pos += 1;
+    const title = itemById.get(id)?.title || '';
+    return `「${title}」移到${SECTION_META[sec].label}第 ${pos} 項，${time.isTBD ? '時間待定' : `新時間 ${time.startTime}`}`;
+  };
+
+  const updatePendingTime = (id: string, next: SlotTime) =>
+    setPending((p) => (p ? { ...p, times: { ...p.times, [id]: next } } : p));
+
+  const handleSaveOrder = async () => {
+    if (!pending) return;
+    setSavingOrder(true);
+    try {
+      const order = tokens.flatMap((t) => (t.kind === 'item' ? [t.id] : []));
+      const now = Date.now();
+      const changed: ScheduleItem[] = [];
+      order.forEach((id, i) => {
+        const it = itemById.get(id);
+        if (!it) return;
+        const sortOrder = (i + 1) * 10;
+        const moved = pending.moved.includes(id);
+        if (!moved && it.sortOrder === sortOrder) return;
+        let next: ScheduleItem = { ...it, sortOrder, updatedAt: now };
+        if (moved) {
+          const t = pending.times[id] || slotOf(id);
+          const dur = toUnified(it).durationMinutes;
+          const timed = !t.isTBD && isHHMM(t.startTime);
+          next = {
+            ...next,
+            startTime: timed ? t.startTime : '',
+            isTBD: !timed,
+            endTime: timed ? computeEndTime(t.startTime, dur) : '',
+            durationMinutes: dur ?? undefined,
+            diagnosticWarnings: timed ? clearTimeConfirmWarnings(it.diagnosticWarnings) : it.diagnosticWarnings || [],
+          };
+        }
+        changed.push(next);
+      });
+      if (changed.length) await batchSaveDayItems(selectedDate, changed);
+      setPending(null);
+      flash(`✅ 已存檔 ${pending.moved.length} 筆調整，網頁與 LINE／簡訊輸出順序已同步`);
+    } catch {
+      flash('❌ 存檔失敗，請檢查網路後再按一次存檔');
+    } finally {
+      setSavingOrder(false);
+    }
   };
 
   const openNew = () => {
@@ -291,7 +471,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-slate-700 px-3 text-sm font-bold hover:bg-slate-600"
           >
             <Share2 className="h-4 w-4" aria-hidden="true" />
-            分享
+            分享（LINE／簡訊）
           </button>
           <button
             type="button"
@@ -337,6 +517,11 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         <p role="status" className="min-h-[1.25rem] text-sm font-bold text-emerald-300">
           {exportMsg}
         </p>
+        {pending && (
+          <p className="rounded-lg bg-amber-300 px-3 py-2 text-sm font-bold text-amber-950">
+            ⚠️ 拖曳調整尚未存檔，輸出的仍是存檔前的順序；按下方「存檔」後網頁與 LINE／簡訊會同步。
+          </p>
+        )}
         {showLinePreview && (
           <pre className="max-h-96 overflow-y-auto overscroll-contain whitespace-pre-wrap rounded-xl bg-white p-3.5 font-sans text-sm leading-relaxed text-slate-900">
             {fullText}
@@ -382,13 +567,86 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             />
           </div>
         </search>
+        <button
+          type="button"
+          onClick={() => setPasteOpen(true)}
+          className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-sky-400 bg-sky-50 px-3 text-sm font-extrabold text-sky-900 hover:bg-sky-100"
+        >
+          <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
+          貼上別人整理好的會議／行程訊息
+        </button>
+        {activeItems.length > 1 && (
+          <p className="text-xs text-slate-500">
+            {dragEnabled
+              ? '按住卡片左上角 ⋮⋮ 拖曳，可調整先後或拖到別的時段（會顯示新時間，按存檔才生效）。'
+              : '篩選或搜尋中無法拖曳，請切回「全部」並清除搜尋。'}
+          </p>
+        )}
       </section>
 
       {/* 依時間自動排序、分段排版 */}
       <section aria-label="當日行程（依時間排序）" className="space-y-4">
-        {sections.length === 0 ? (
+        {dragEnabled ? (
+          <ReorderList
+            tokens={tokens}
+            itemLabel={(id) => itemById.get(id)?.title || ''}
+            onMove={handleMove}
+            renderAnchor={(sec) => {
+              const count = (() => {
+                const start = tokens.findIndex((t) => t.kind === 'anchor' && t.sec === sec);
+                let n = 0;
+                for (let i = start + 1; i < tokens.length && tokens[i].kind === 'item'; i += 1) n += 1;
+                return n;
+              })();
+              return (
+                <h2 className="flex items-center gap-2 py-1 text-sm font-extrabold text-slate-700">
+                  <span className="rounded-lg bg-slate-800 px-2.5 py-0.5 text-white">{SECTION_META[sec].label}</span>
+                  {count > 0 ? (
+                    <span className="text-slate-500">{count} 項</span>
+                  ) : (
+                    <span className="text-xs font-semibold text-slate-400 print:hidden">（無，可拖曳到這裡）</span>
+                  )}
+                </h2>
+              );
+            }}
+            renderItem={(id, handle) => {
+              const it = itemById.get(id);
+              if (!it) return null;
+              const order = tokens.filter((t) => t.kind === 'item');
+              const index = order.findIndex((t) => t.kind === 'item' && t.id === id) + 1;
+              const moved = pending?.moved.includes(id);
+              const slot = slotOf(id);
+              return (
+                <UnifiedCard
+                  item={it}
+                  index={index}
+                  includePhone={includePhone}
+                  handle={handle}
+                  pendingTime={
+                    moved
+                      ? {
+                          startTime: slot.startTime,
+                          isTBD: slot.isTBD,
+                          originalLabel: toUnified(it).timeLabel,
+                          onChange: (next) => updatePendingTime(id, next),
+                        }
+                      : undefined
+                  }
+                  onEdit={(x) => {
+                    setEditorTitle('✏️ 編輯行程');
+                    setEditing(x);
+                  }}
+                  onDelete={handleDelete}
+                  onSaveFavorite={handleSaveFavorite}
+                />
+              );
+            }}
+          />
+        ) : sections.length === 0 ? (
           <div className="space-y-3 rounded-2xl border border-dashed border-slate-300 bg-white py-10 text-center">
-            <p className="text-base font-bold text-slate-600">這一天還沒有行程</p>
+            <p className="text-base font-bold text-slate-600">
+              {activeItems.length > 0 ? '沒有符合篩選條件的行程' : '這一天還沒有行程'}
+            </p>
             <div className="flex flex-wrap justify-center gap-2 print:hidden">
               <button
                 type="button"
@@ -540,15 +798,55 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         )}
       </section>
 
-      {/* 浮動新增鈕 */}
-      <button
-        type="button"
-        onClick={openNew}
-        className="fixed bottom-[5.25rem] right-4 z-20 inline-flex min-h-[56px] items-center gap-2 rounded-full bg-emerald-600 px-5 text-base font-extrabold text-white shadow-elevated hover:bg-emerald-700 md:bottom-6 print:hidden"
-      >
-        <Plus className="h-5 w-5" aria-hidden="true" />
-        新增
-      </button>
+      {pending ? (
+        /* 拖曳後的存檔列 */
+        <div
+          role="region"
+          aria-label="拖曳調整存檔"
+          className="fixed inset-x-3 bottom-[5.25rem] z-30 mx-auto flex max-w-xl flex-wrap items-center justify-between gap-2 rounded-2xl bg-amber-300 p-2.5 pl-4 text-amber-950 shadow-elevated md:bottom-6 print:hidden"
+        >
+          <span className="text-sm font-extrabold">順序已調整（{pending.moved.length} 筆）尚未存檔</span>
+          <span className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setPending(null)}
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-white/70 px-3 text-sm font-bold"
+            >
+              <Undo2 className="h-4 w-4" aria-hidden="true" />
+              復原
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveOrder}
+              disabled={savingOrder}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-extrabold text-white disabled:opacity-60"
+            >
+              <Save className="h-4 w-4" aria-hidden="true" />
+              {savingOrder ? '存檔中…' : '存檔'}
+            </button>
+          </span>
+        </div>
+      ) : (
+        /* 浮動新增鈕 */
+        <button
+          type="button"
+          onClick={openNew}
+          className="fixed bottom-[5.25rem] right-4 z-20 inline-flex min-h-[56px] items-center gap-2 rounded-full bg-emerald-600 px-5 text-base font-extrabold text-white shadow-elevated hover:bg-emerald-700 md:bottom-6 print:hidden"
+        >
+          <Plus className="h-5 w-5" aria-hidden="true" />
+          新增
+        </button>
+      )}
+
+      {/* 操作結果提示（捲到下方也看得到；語音由上方 status 播報） */}
+      {exportMsg && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-x-3 bottom-[9.5rem] z-40 mx-auto max-w-md rounded-xl bg-slate-900/95 px-4 py-2.5 text-center text-sm font-bold text-white shadow-elevated md:bottom-24 print:hidden"
+        >
+          {exportMsg}
+        </div>
+      )}
 
       <UnifiedEditorModal
         open={Boolean(editing)}
@@ -557,9 +855,28 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         title={editorTitle}
         submitLabel="💾 儲存（直接上表）"
         onClose={() => setEditing(null)}
+        onOpenFavorites={(draft) => {
+          stashDraft('board', { item: draft, title: editorTitle });
+          setEditing(null);
+          onOpenFavorites('board');
+        }}
         onSave={async (f) => {
-          await upsertScheduleItem(f);
+          const isNew = !items.some((it) => it.id === f.id);
+          await upsertScheduleItem(isNew ? { ...f, sortOrder: nextSortOrder(items) } : f);
           flash(`✅ 已儲存「${f.title}」，已自動依時間排入工管表`);
+        }}
+      />
+
+      <PasteImportModal
+        open={pasteOpen}
+        onClose={() => setPasteOpen(false)}
+        defaultDate={selectedDate}
+        existingItems={activeItems}
+        onImported={({ count, dates }) => {
+          if (dates.length && !dates.includes(selectedDate)) onChangeDate(dates[0]);
+          flash(
+            `📋 已匯入 ${count} 筆（${dates.map((d) => dayjs(d).format('MM/DD')).join('、')}），已依時間排入工管表`
+          );
         }}
       />
 

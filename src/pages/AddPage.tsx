@@ -7,22 +7,26 @@ import { subscribeDailySchedule, upsertScheduleItem } from '../services/storageS
 import type { ScheduleItem } from '../types/schedule';
 import { copyText } from '../utils/clipboard';
 import { formatSingleItemToLine } from '../utils/lineFormatter';
-import { createBlankUnifiedItem, sortByTime } from '../utils/unified';
+import { stashDraft, takeDraft, type FavReturn } from '../utils/favBridge';
+import { createBlankUnifiedItem, nextSortOrder, sortByTime } from '../utils/unified';
 
 dayjs.locale('zh-tw');
 
 interface AddPageProps {
   onGoBoard: (date: string) => void;
+  onOpenFavorites: (where: FavReturn) => void;
 }
 
-export const AddPage: React.FC<AddPageProps> = ({ onGoBoard }) => {
+export const AddPage: React.FC<AddPageProps> = ({ onGoBoard, onOpenFavorites }) => {
   const dates = useMemo(() => {
     const arr: string[] = [];
     for (let i = 0; i <= 6; i += 1) arr.push(dayjs().add(i, 'day').format('YYYY-MM-DD'));
     return arr;
   }, []);
-  const [date, setDate] = useState(dates[1]);
-  const [draft, setDraft] = useState<ScheduleItem>(() => createBlankUnifiedItem(dates[1]));
+  // 從「常用儲存」帶入後回來：恢復剛才填到一半的表單
+  const [restored] = useState(() => takeDraft('add'));
+  const [date, setDate] = useState(restored?.item.date || dates[1]);
+  const [draft, setDraft] = useState<ScheduleItem>(() => restored?.item || createBlankUnifiedItem(dates[1]));
   const [dayItems, setDayItems] = useState<ScheduleItem[]>([]);
   const [done, setDone] = useState<{ title: string; text: string; copied: boolean } | null>(null);
 
@@ -37,7 +41,7 @@ export const AddPage: React.FC<AddPageProps> = ({ onGoBoard }) => {
         <div>
           <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">➕ 新增行程／會議</h1>
           <p className="text-sm text-slate-600">
-            依序填 8 個欄位，儲存後<strong>直接上表</strong>（不用等審核），並自動依時間排序、複製 LINE 文字。
+            直接手填 8 個欄位，儲存後<strong>直接上表</strong>（不用等審核），並自動依時間排序、複製 LINE 文字。要用存好的人、車、地點、行程，按表單上方「＋常用」。
           </p>
         </div>
         <fieldset>
@@ -115,9 +119,20 @@ export const AddPage: React.FC<AddPageProps> = ({ onGoBoard }) => {
         onChange={setDraft}
         dayItems={dayItems}
         submitLabel="🚀 儲存上表並複製 LINE"
+        onOpenFavorites={() => {
+          stashDraft('add', { item: { ...draft, date } });
+          onOpenFavorites('add');
+        }}
         onSubmit={async (f) => {
           const now = Date.now();
-          const payload: ScheduleItem = { ...f, date, source: 'submit_page', createdAt: now, updatedAt: now };
+          const payload: ScheduleItem = {
+            ...f,
+            date,
+            source: 'submit_page',
+            sortOrder: nextSortOrder(dayItems),
+            createdAt: now,
+            updatedAt: now,
+          };
           await upsertScheduleItem(payload);
           const text = formatSingleItemToLine(payload, { includePhone: true, compact: false });
           const copied = await copyText(text);
