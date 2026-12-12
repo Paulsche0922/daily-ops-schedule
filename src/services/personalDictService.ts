@@ -32,6 +32,7 @@ export function getPersonalDictionary(): PersonalDictionary {
       savedItems: Array.isArray(parsed.savedItems) ? parsed.savedItems : DEFAULT_PERSONAL_DICTIONARY.savedItems || [],
       camps: Array.isArray(parsed.camps) ? parsed.camps.filter((x) => typeof x === 'string') : [],
       units: Array.isArray(parsed.units) ? parsed.units.filter((x) => typeof x === 'string') : [],
+      vehicleTypes: Array.isArray(parsed.vehicleTypes) ? parsed.vehicleTypes.filter((x) => typeof x === 'string') : [],
     };
   } catch {
     return freshDefaults();
@@ -164,6 +165,7 @@ export function importDictionaryBackupCode(code: string, merge = true): boolean 
         savedItems: Array.isArray(incoming.savedItems) ? incoming.savedItems : [],
         camps: Array.isArray(incoming.camps) ? incoming.camps : [],
         units: Array.isArray(incoming.units) ? incoming.units : [],
+        vehicleTypes: Array.isArray(incoming.vehicleTypes) ? incoming.vehicleTypes : [],
       });
       return true;
     }
@@ -181,6 +183,7 @@ export function importDictionaryBackupCode(code: string, merge = true): boolean 
     merged.materialsAndRules = mergeUnique(current.materialsAndRules, incoming.materialsAndRules);
     merged.camps = Array.from(new Set([...(current.camps || []), ...(incoming.camps || [])]));
     merged.units = Array.from(new Set([...(current.units || []), ...(incoming.units || [])]));
+    merged.vehicleTypes = Array.from(new Set([...(current.vehicleTypes || []), ...(incoming.vehicleTypes || [])]));
     const savedMap = new Map<string, SavedItemTemplate>();
     for (const t of [...(current.savedItems || []), ...(incoming.savedItems || [])]) {
       if (t?.id) savedMap.set(t.id, t);
@@ -223,16 +226,47 @@ export function parseOptionLines(text: string): string[] {
   return out;
 }
 
-/** 🗂 下拉選項：整批覆寫營區或單位清單（只影響本機這一份清單） */
-export function setDictOptionList(key: 'camps' | 'units', list: string[]): void {
-  const dict = getPersonalDictionary();
+function cleanUnique(list: string[]): string[] {
   const out: string[] = [];
   for (const raw of list) {
     const clean = raw.trim();
     if (clean && !out.includes(clean)) out.push(clean);
   }
-  dict[key] = out;
+  return out;
+}
+
+export type DictOptionKey = 'camps' | 'units' | 'vehicleTypes' | 'locations' | 'materialsAndRules';
+
+/** 🗂 下拉選項：整批覆寫某一份清單（只影響本機這一份清單） */
+export function setDictOptionList(key: DictOptionKey, list: string[]): void {
+  const dict = getPersonalDictionary();
+  dict[key] = cleanUnique(list);
+  // 物品：舊版分成「服裝」「物品」兩份，改成單一清單後一併收進來，避免藏著看不到的選項
+  if (key === 'materialsAndRules') dict.uniforms = [];
   savePersonalDictionary(dict);
+}
+
+/** 👤 人員：一行一個姓名；仍在清單上的人保留原本的單位／電話 */
+export function setDictPeopleNames(names: string[]): void {
+  const dict = getPersonalDictionary();
+  dict.people = cleanUnique(names).map((n) => dict.people.find((p) => p.rankName === n) || { rankName: n });
+  savePersonalDictionary(dict);
+}
+
+/** 🚗 車號：一行一個；仍在清單上的車保留原本的管理單位等資料 */
+export function setDictPlates(plates: string[]): void {
+  const dict = getPersonalDictionary();
+  const list = cleanUnique(plates.map((p) => p.toUpperCase()));
+  dict.vehicles = list.map(
+    (pl) =>
+      dict.vehicles.find((v) => v.plate.toUpperCase() === pl) || { plate: pl, icon: '🚗' as const, purpose: '', custodianUnit: '' }
+  );
+  savePersonalDictionary(dict);
+}
+
+/** 🎒 物品清單（舊版「服裝」也算在內） */
+export function getCarryOptions(dict: PersonalDictionary = getPersonalDictionary()): string[] {
+  return cleanUnique([...dict.materialsAndRules, ...dict.uniforms]);
 }
 
 // ───────── 清除舊內建範例（只比對舊版自動複製到本機的範例，使用者自建資料不受影響） ─────────

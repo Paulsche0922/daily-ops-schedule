@@ -2,6 +2,7 @@ import React, { useEffect, useId, useMemo, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp, Plus, Star, Trash2, X } from 'lucide-react';
 import {
   addStringItemToDict,
+  getCarryOptions,
   getPersonalDictionary,
   subscribePersonalDictionary,
   upsertPersonInDict,
@@ -50,41 +51,132 @@ function spanMinutes(start: string, end: string): number | undefined {
   return e > s ? e - s : undefined;
 }
 
-/** 常用提示：把「常用儲存」裡的資料用可點的小按鈕顯示出來（沒填或輸入一部分時才顯示） */
-const SuggestChips: React.FC<{
-  options: { value: string; label?: string }[];
-  query?: string;
+type Opt = { value: string; label?: string };
+const MANUAL = '__manual__';
+
+/** 車型 → 圖示：名稱含「大／卡／貨」或 🚛 用 🚛，其餘 🚗 */
+export function vehicleIconForType(type?: string): '🚗' | '🚛' {
+  return /🚛|大|卡|貨/.test(type || '') ? '🚛' : '🚗';
+}
+
+/**
+ * 單選下拉：選項來自「常用儲存」清單；最後一項「✏️ 手動輸入…」可自己打字。
+ * 目前值不在清單裡時自動切到手動輸入，不會被清掉。
+ */
+const DictSelect: React.FC<{
+  id: string;
+  value: string;
+  options: Opt[];
+  onChange: (v: string) => void;
   exclude?: string[];
-  max?: number;
-  onPick: (v: string) => void;
-  label?: string;
-}> = ({ options, query = '', exclude = [], max = 6, onPick, label = '常用' }) => {
-  const q = query.trim();
-  const ex = new Set(exclude.map((x) => x.trim()).filter(Boolean));
-  if (q && options.some((o) => o.value === q)) return null;
+  placeholder?: string;
+  emptyLabel?: string;
+  mono?: boolean;
+  upper?: boolean;
+  invalid?: boolean;
+  describedBy?: string;
+  listName?: string;
+}> = ({ id, value, options, onChange, exclude = [], placeholder, emptyLabel = '（不填）', mono, upper, invalid, describedBy, listName = '常用儲存' }) => {
+  const [manual, setManual] = useState(false);
+  const ex = new Set(exclude.map((x) => x.trim()).filter((x) => x && x !== value));
   const seen = new Set<string>();
-  const list = options
-    .filter((o) => {
-      if (!o.value || seen.has(o.value) || ex.has(o.value)) return false;
-      seen.add(o.value);
-      return !q || o.value.includes(q) || (o.label || '').includes(q);
-    })
-    .slice(0, max);
-  if (list.length === 0) return null;
+  const opts = options.filter((o) => {
+    if (!o.value || seen.has(o.value) || ex.has(o.value)) return false;
+    seen.add(o.value);
+    return true;
+  });
+  const inList = opts.some((o) => o.value === value);
+  const showManual = manual || (value.trim() !== '' && !inList) || opts.length === 0;
+  const textInput = (
+    <input
+      id={opts.length === 0 ? id : `${id}-manual`}
+      type="text"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      autoFocus={manual && opts.length > 0}
+      autoComplete="off"
+      autoCapitalize={upper ? 'characters' : undefined}
+      autoCorrect={upper ? 'off' : undefined}
+      spellCheck={upper ? false : undefined}
+      aria-label={opts.length === 0 ? undefined : '手動輸入'}
+      aria-invalid={invalid || undefined}
+      aria-describedby={describedBy}
+      placeholder={placeholder}
+      className={`${inputCls} ${mono ? 'font-mono' : ''}`}
+    />
+  );
+  if (opts.length === 0) {
+    return (
+      <div className="space-y-1">
+        {textInput}
+        <p className="text-xs text-slate-500">想用下拉選？到「{listName}」設定清單（一行一個）。</p>
+      </div>
+    );
+  }
   return (
-    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={`${label}提示`}>
-      <span className="text-xs font-bold text-sky-800">⭐{label}：</span>
-      {list.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          onClick={() => onPick(o.value)}
-          className="inline-flex min-h-[44px] max-w-full items-center rounded-full bg-sky-50 px-3 text-left text-sm font-semibold text-sky-950 ring-1 ring-sky-200 hover:bg-sky-100"
-        >
-          <span className="break-all">{o.label || o.value}</span>
-        </button>
-      ))}
+    <div className="space-y-1.5">
+      <select
+        id={id}
+        value={showManual ? MANUAL : value}
+        onChange={(e) => {
+          const v = e.target.value;
+          if (v === MANUAL) {
+            setManual(true);
+            return;
+          }
+          setManual(false);
+          onChange(v);
+        }}
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy}
+        className={`${inputCls} ${mono ? 'font-mono' : ''}`}
+      >
+        <option value="">{emptyLabel}</option>
+        {opts.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label || o.value}
+          </option>
+        ))}
+        <option value={MANUAL}>✏️ 手動輸入…</option>
+      </select>
+      {showManual && textInput}
     </div>
+  );
+};
+
+/** 多選用：「＋ 從清單加入…」下拉，選了就加進清單並回到預設 */
+const AddSelect: React.FC<{
+  id?: string;
+  options: Opt[];
+  exclude?: string[];
+  onAdd: (v: string) => void;
+  label?: string;
+}> = ({ id, options, exclude = [], onAdd, label = '＋ 從常用清單加入…' }) => {
+  const ex = new Set(exclude);
+  const seen = new Set<string>();
+  const opts = options.filter((o) => {
+    if (!o.value || seen.has(o.value) || ex.has(o.value)) return false;
+    seen.add(o.value);
+    return true;
+  });
+  if (opts.length === 0) return null;
+  return (
+    <select
+      id={id}
+      value=""
+      aria-label={label}
+      onChange={(e) => {
+        if (e.target.value) onAdd(e.target.value);
+      }}
+      className={`${inputCls} border-sky-300 bg-sky-50 font-semibold text-sky-950`}
+    >
+      <option value="">{label}</option>
+      {opts.map((o) => (
+        <option key={o.value} value={o.value}>
+          {o.label || o.value}
+        </option>
+      ))}
+    </select>
   );
 };
 
@@ -139,6 +231,7 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
       driver: x.driver.trim(),
       assemblyPoint: (x.assemblyPoint || '').trim() || undefined,
       destination: (x.destination || '').trim() || undefined,
+      vehicleType: (x.vehicleType || '').trim() || undefined,
       operatingUnit: x.operatingUnit || x.custodianUnit,
     }));
   const icon =
@@ -303,14 +396,11 @@ const TagInput: React.FC<{
           加入
         </button>
       </div>
-      <SuggestChips
+      <AddSelect
+        id={`${id}-pick`}
         options={suggestions.map((v) => ({ value: v }))}
-        query={text}
         exclude={values}
-        onPick={(v) => {
-          onChange(Array.from(new Set([...values, v])));
-          setText('');
-        }}
+        onAdd={(v) => onChange(Array.from(new Set([...values, v])))}
       />
       <TagList values={values} onRemove={(i) => onChange(values.filter((_, idx) => idx !== i))} />
     </div>
@@ -415,15 +505,16 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   };
   const onPlateChange = (idx: number, plate: string) => {
     const hit = dict.vehicles.find((x) => x.plate.toUpperCase() === plate.trim().toUpperCase());
+    const cur = vehicles[idx];
     updateVehicle(
       idx,
       hit
         ? {
             plate,
-            icon: hit.icon,
+            icon: cur?.vehicleType ? vehicleIconForType(cur.vehicleType) : hit.icon,
             purpose: hit.purpose || '',
-            custodianUnit: hit.custodianUnit,
-            operatingUnit: hit.custodianUnit,
+            custodianUnit: hit.custodianUnit || cur?.custodianUnit || '',
+            operatingUnit: hit.custodianUnit || cur?.operatingUnit || '',
             note: hit.note,
           }
         : { plate }
@@ -571,11 +662,16 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
         .filter(Boolean)
     )
   );
-  const carrySuggestions = Array.from(new Set([...dict.materialsAndRules, ...dict.uniforms]));
-  // 派車「集合點／前往」：這筆已填地點＋常用地點都可選，也可自填
+  const carrySuggestions = getCarryOptions(dict);
+  // 派車「集合點／前往」：這筆已填地點＋常用地點都可選，也可手動輸入
   const allLocSuggestions = Array.from(new Set([...value.locations, ...dict.locations]));
-  const locChipOpts = allLocSuggestions.map((l) => ({ value: l }));
+  const locOpts = allLocSuggestions.map((l) => ({ value: l }));
   const peopleOpts = dict.people.map((p) => ({ value: p.rankName, label: p.unit ? `${p.rankName}（${p.unit}）` : p.rankName }));
+  const plateOpts = dict.vehicles.map((d) => ({
+    value: d.plate,
+    label: `${d.plate}${d.custodianUnit ? `（${d.custodianUnit}）` : ''}`,
+  }));
+  const typeOpts = (dict.vehicleTypes || []).map((t) => ({ value: t }));
   const mainLocOpts = dict.locations
     .filter((l) => !camp || l.startsWith(`${camp}－`))
     .map((l) => ({ value: l }));
@@ -599,19 +695,9 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           <option key={p} value={p} />
         ))}
       </datalist>
-      <datalist id={`${uid}-vehicles`}>
-        {dict.vehicles.map((v) => (
-          <option key={v.plate} value={v.plate}>{v.custodianUnit || ''}</option>
-        ))}
-      </datalist>
       <datalist id={`${uid}-spots`}>
         {campSpots.map((sp) => (
           <option key={sp} value={sp} />
-        ))}
-      </datalist>
-      <datalist id={`${uid}-allLocs`}>
-        {allLocSuggestions.map((l) => (
-          <option key={l} value={l} />
         ))}
       </datalist>
       <datalist id={`${uid}-carry`}>
@@ -669,7 +755,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
         {onOpenFavorites && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2 ring-1 ring-amber-200">
-            <p className="text-xs font-semibold text-amber-900">要用存好的人員、車輛、行程、地點？</p>
+            <p className="text-xs font-semibold text-amber-900">要套用常用行程，或新增下拉選單的人員、車輛、地點、物品？</p>
             <button
               type="button"
               onClick={onOpenFavorites}
@@ -788,12 +874,12 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           </button>
         </div>
 
-        <SuggestChips
-          label="常用地點"
+        <AddSelect
+          id={`${uid}-loc-pick`}
+          label={camp ? `＋ 從「${camp}」常用地點加入…` : '＋ 從常用地點加入…'}
           options={mainLocOpts}
-          query={spot}
           exclude={value.locations}
-          onPick={(l) => addLocation(l, null)}
+          onAdd={(l) => addLocation(l, null)}
         />
         <TagList
           values={value.locations}
@@ -818,20 +904,13 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
       {/* 3 主持長官 */}
       <FieldCard num={3} label="主持長官" htmlFor={`${uid}-host`}>
-        <input
+        <DictSelect
           id={`${uid}-host`}
-          type="text"
           value={value.host?.rankName || ''}
-          onChange={(e) => patch({ host: { ...value.host, rankName: e.target.value } })}
-          list={`${uid}-people`}
-          autoComplete="off"
-          placeholder="例：營長（沒有可留空）"
-          className={inputCls}
-        />
-        <SuggestChips
           options={peopleOpts}
-          query={value.host?.rankName || ''}
-          onPick={(n) => patch({ host: { ...value.host, rankName: n } })}
+          onChange={(n) => patch({ host: { ...value.host, rankName: n } })}
+          placeholder="例：營長（沒有可留空）"
+          listName="常用儲存 → 人員"
         />
       </FieldCard>
 
@@ -842,14 +921,13 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             <label htmlFor={`${uid}-conv`} className="mb-1 block text-xs font-bold text-slate-600">
               級職姓名
             </label>
-            <input
+            <DictSelect
               id={`${uid}-conv`}
-              type="text"
-              list={`${uid}-people`}
               value={value.convenor?.rankName || ''}
-              onChange={(e) => onConvenorName(e.target.value)}
+              options={peopleOpts}
+              onChange={onConvenorName}
               placeholder="例：中尉王小明"
-              className={inputCls}
+              listName="常用儲存 → 人員"
             />
           </div>
           <div>
@@ -886,7 +964,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             />
           </div>
         </div>
-        <SuggestChips options={peopleOpts} query={value.convenor?.rankName || ''} onPick={onConvenorName} />
       </FieldCard>
 
       {/* 5 與會人員 */}
@@ -974,30 +1051,31 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                       <label htmlFor={`${v.id}-plate`} className="mb-1 block text-xs font-bold text-slate-600">
                         車號
                       </label>
-                      <input
+                      <DictSelect
                         id={`${v.id}-plate`}
-                        type="text"
-                        list={`${uid}-vehicles`}
-                        autoCapitalize="characters"
-                        autoCorrect="off"
-                        spellCheck={false}
                         value={v.plate}
-                        onChange={(e) => onPlateChange(idx, e.target.value)}
+                        options={plateOpts}
+                        exclude={vehicles.filter((_, i) => i !== idx).map((x) => x.plate)}
+                        onChange={(pl) => onPlateChange(idx, pl)}
                         placeholder="例：AB-1234"
-                        className={`${inputCls} font-mono`}
+                        emptyLabel="（選車號）"
+                        mono
+                        upper
+                        listName="常用儲存 → 車輛"
                       />
-                      <div className="mt-1.5">
-                        <SuggestChips
-                          label="常用車輛"
-                          options={dict.vehicles.map((d) => ({
-                            value: d.plate,
-                            label: `${d.icon}${d.plate}${d.custodianUnit ? ` ${d.custodianUnit}` : ''}`,
-                          }))}
-                          query={v.plate}
-                          exclude={vehicles.filter((_, i) => i !== idx).map((x) => x.plate)}
-                          onPick={(pl) => onPlateChange(idx, pl)}
-                        />
-                      </div>
+                    </div>
+                    <div>
+                      <label htmlFor={`${v.id}-type`} className="mb-1 block text-xs font-bold text-slate-600">
+                        車型（選填）
+                      </label>
+                      <DictSelect
+                        id={`${v.id}-type`}
+                        value={v.vehicleType || ''}
+                        options={typeOpts}
+                        onChange={(t) => updateVehicle(idx, { vehicleType: t, icon: vehicleIconForType(t) })}
+                        placeholder="例：小客車"
+                        listName="常用儲存 → 車輛"
+                      />
                     </div>
                     <div>
                       <label htmlFor={`${v.id}-unit`} className="mb-1 block text-xs font-bold text-slate-600">
@@ -1023,99 +1101,59 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                       <label htmlFor={`${v.id}-cmd`} className="mb-1 block text-xs font-bold text-slate-600">
                         車長（選填）
                       </label>
-                      <input
+                      <DictSelect
                         id={`${v.id}-cmd`}
-                        type="text"
-                        list={`${uid}-people`}
                         value={v.commander}
-                        onChange={(e) => updateVehicle(idx, { commander: e.target.value })}
-                        aria-invalid={dup || undefined}
-                        aria-describedby={dup ? `${v.id}-dup` : undefined}
-                        className={inputCls}
+                        options={peopleOpts}
+                        exclude={[v.driver]}
+                        onChange={(n) => updateVehicle(idx, { commander: n })}
+                        invalid={dup}
+                        describedBy={dup ? `${v.id}-dup` : undefined}
+                        listName="常用儲存 → 人員"
                       />
-                      <div className="mt-1.5">
-                        <SuggestChips
-                          options={peopleOpts}
-                          query={v.commander}
-                          exclude={[v.driver]}
-                          max={5}
-                          onPick={(n) => updateVehicle(idx, { commander: n })}
-                        />
-                      </div>
                     </div>
                     <div>
                       <label htmlFor={`${v.id}-drv`} className="mb-1 block text-xs font-bold text-slate-600">
                         駕駛（選填）
                       </label>
-                      <input
+                      <DictSelect
                         id={`${v.id}-drv`}
-                        type="text"
-                        list={`${uid}-people`}
                         value={v.driver}
-                        onChange={(e) => updateVehicle(idx, { driver: e.target.value })}
-                        aria-invalid={dup || undefined}
-                        aria-describedby={dup ? `${v.id}-dup` : undefined}
-                        className={inputCls}
+                        options={peopleOpts}
+                        exclude={[v.commander]}
+                        onChange={(n) => updateVehicle(idx, { driver: n })}
+                        invalid={dup}
+                        describedBy={dup ? `${v.id}-dup` : undefined}
+                        listName="常用儲存 → 人員"
                       />
-                      <div className="mt-1.5">
-                        <SuggestChips
-                          options={peopleOpts}
-                          query={v.driver}
-                          exclude={[v.commander]}
-                          max={5}
-                          onPick={(n) => updateVehicle(idx, { driver: n })}
-                        />
-                      </div>
                     </div>
                     <div>
                       <label htmlFor={`${v.id}-asm`} className="mb-1 block text-xs font-bold text-slate-600">
                         🚩集合點（選填）
                       </label>
-                      <input
+                      <DictSelect
                         id={`${v.id}-asm`}
-                        type="text"
-                        list={`${uid}-allLocs`}
-                        autoComplete="off"
                         value={v.assemblyPoint || ''}
-                        onChange={(e) => updateVehicle(idx, { assemblyPoint: e.target.value })}
+                        options={locOpts}
+                        exclude={[v.destination || '']}
+                        onChange={(l) => updateVehicle(idx, { assemblyPoint: l })}
                         placeholder="例：甲棟前集合場"
-                        className={inputCls}
+                        listName="常用儲存 → 地點"
                       />
-                      <div className="mt-1.5">
-                        <SuggestChips
-                          label="常用地點"
-                          options={locChipOpts}
-                          query={v.assemblyPoint || ''}
-                          exclude={[v.destination || '']}
-                          max={5}
-                          onPick={(l) => updateVehicle(idx, { assemblyPoint: l })}
-                        />
-                      </div>
                     </div>
                     <div>
                       <label htmlFor={`${v.id}-dest`} className="mb-1 block text-xs font-bold text-slate-600">
                         ➡️ 前往地點（選填）
                       </label>
-                      <input
+                      <DictSelect
                         id={`${v.id}-dest`}
-                        type="text"
-                        list={`${uid}-allLocs`}
-                        autoComplete="off"
                         value={v.destination || ''}
-                        onChange={(e) => updateVehicle(idx, { destination: e.target.value })}
+                        options={locOpts}
+                        exclude={[v.assemblyPoint || '']}
+                        onChange={(l) => updateVehicle(idx, { destination: l })}
                         placeholder="例：某某賣場"
-                        className={inputCls}
+                        listName="常用儲存 → 地點"
                       />
-                      <div className="mt-1.5">
-                        <SuggestChips
-                          label="常用地點"
-                          options={locChipOpts}
-                          query={v.destination || ''}
-                          exclude={[v.assemblyPoint || '']}
-                          max={5}
-                          onPick={(l) => updateVehicle(idx, { destination: l })}
-                        />
-                      </div>
                     </div>
                   </div>
                   {dup && (

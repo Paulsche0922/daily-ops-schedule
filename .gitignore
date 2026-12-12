@@ -27,3 +27,4 @@ dist-ssr
 
 # v5 本機測試環境建置（不部署）
 dist-test
+firebase.preview.json

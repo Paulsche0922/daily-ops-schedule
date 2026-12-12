@@ -1,39 +1,32 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, Copy, CornerDownLeft, Plus, Trash2, Upload } from 'lucide-react';
+import { ArrowLeft, Copy, CornerDownLeft, Trash2, Upload } from 'lucide-react';
 import {
-  addStringItemToDict,
   exportDictionaryBackupCode,
   findLegacyDefaults,
+  getCarryOptions,
   getPersonalDictionary,
   importDictionaryBackupCode,
   parseOptionLines,
   removeLegacyDefaults,
-  removePersonFromDict,
   removeSavedItem,
-  removeStringItemFromDict,
-  removeVehicleFromDict,
   setDictOptionList,
+  setDictPeopleNames,
+  setDictPlates,
   subscribePersonalDictionary,
-  upsertPersonInDict,
-  upsertVehicleInDict,
 } from '../services/personalDictService';
 import type { PersonalDictionary } from '../types/schedule';
 import { copyText } from '../utils/clipboard';
 import { setPendingPick, type FavPick, type FavReturn } from '../utils/favBridge';
 import { KIND_META } from '../utils/unified';
 
-type Tab = 'people' | 'vehicles' | 'items' | 'locations' | 'carry' | 'options';
+type Tab = 'people' | 'vehicles' | 'locations' | 'carry' | 'items';
 
-const inputCls =
-  'min-h-[48px] w-full rounded-xl border border-slate-400 bg-white px-3 text-base text-slate-900 placeholder:text-slate-400';
 const addBtnCls =
   'inline-flex min-h-[48px] shrink-0 items-center justify-center gap-1 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white hover:bg-emerald-700';
 const delBtnCls =
   'inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-sm font-bold text-red-700 hover:bg-red-50';
 
-type PickBtn = { text: string; pick: FavPick };
-
-/** 🗂 下拉選項：可貼上多行文字（一行一個），存檔後各表單的下拉選單才會出現這些選項 */
+/** 🗂 下拉選項：貼上多行文字（一行一個），存檔後各表單的下拉選單就會出現這些選項 */
 const OptionListEditor: React.FC<{
   id: string;
   label: string;
@@ -41,11 +34,12 @@ const OptionListEditor: React.FC<{
   placeholder: string;
   saved: string[];
   onSave: (list: string[]) => void;
-}> = ({ id, label, hint, placeholder, saved, onSave }) => {
+  upper?: boolean;
+}> = ({ id, label, hint, placeholder, saved, onSave, upper }) => {
   const [text, setText] = useState(saved.join('\n'));
   const savedText = saved.join('\n');
   useEffect(() => setText(savedText), [savedText]);
-  const preview = parseOptionLines(text);
+  const preview = parseOptionLines(upper ? text.toUpperCase() : text);
   const dirty = preview.join('\n') !== savedText;
   return (
     <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
@@ -65,7 +59,11 @@ const OptionListEditor: React.FC<{
         onChange={(e) => setText(e.target.value)}
         aria-describedby={`${id}-hint`}
         placeholder={placeholder}
-        className="min-h-[140px] w-full rounded-xl border border-slate-400 bg-white p-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400"
+        autoCapitalize={upper ? 'characters' : undefined}
+        spellCheck={false}
+        className={`min-h-[140px] w-full rounded-xl border border-slate-400 bg-white p-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 ${
+          upper ? 'font-mono uppercase' : ''
+        }`}
       />
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" onClick={() => onSave(preview)} disabled={!dirty} className={`${addBtnCls} disabled:opacity-50`}>
@@ -81,9 +79,9 @@ const ListRow: React.FC<{
   children: React.ReactNode;
   onDelete: () => void;
   label: string;
-  picks?: PickBtn[];
-  onPick?: (p: FavPick) => void;
-}> = ({ children, onDelete, label, picks, onPick }) => (
+  pickText?: string;
+  onPick?: () => void;
+}> = ({ children, onDelete, label, pickText, onPick }) => (
   <li className="rounded-xl border border-slate-200 bg-white px-3 py-2">
     <div className="flex items-center justify-between gap-2">
       <div className="min-w-0 flex-1 break-words text-sm">{children}</div>
@@ -92,27 +90,24 @@ const ListRow: React.FC<{
         刪除
       </button>
     </div>
-    {picks && onPick && (
-      <div className="mt-1.5 flex flex-wrap gap-1.5">
-        {picks.map((b) => (
-          <button
-            key={b.text}
-            type="button"
-            onClick={() => onPick(b.pick)}
-            aria-label={`${b.text}：${label}`}
-            className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-amber-400 px-3.5 text-sm font-extrabold text-amber-950 hover:bg-amber-300"
-          >
-            <CornerDownLeft className="h-4 w-4" aria-hidden="true" />
-            {b.text}
-          </button>
-        ))}
+    {pickText && onPick && (
+      <div className="mt-1.5">
+        <button
+          type="button"
+          onClick={onPick}
+          aria-label={`${pickText}：${label}`}
+          className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-amber-400 px-3.5 text-sm font-extrabold text-amber-950 hover:bg-amber-300"
+        >
+          <CornerDownLeft className="h-4 w-4" aria-hidden="true" />
+          {pickText}
+        </button>
       </div>
     )}
   </li>
 );
 
 interface FavoritesPageProps {
-  /** 從新增表單按「＋常用」進來：可挑一項帶回表單 */
+  /** 從新增表單按「＋常用」進來：可挑一筆常用行程帶回表單 */
   pickFor?: FavReturn | null;
   onPicked?: () => void;
   onBack?: () => void;
@@ -126,20 +121,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
     setPendingPick(p);
     onPicked?.();
   };
-  const pickProps = (picks: PickBtn[]) => (picking ? { picks, onPick: handlePick } : {});
   const [msg, setMsg] = useState('');
-
-  // 表單狀態
-  const [pName, setPName] = useState('');
-  const [pUnit, setPUnit] = useState('');
-  const [pPhone, setPPhone] = useState('');
-  const [vPlate, setVPlate] = useState('');
-  const [vIcon, setVIcon] = useState<'🚗' | '🚛'>('🚗');
-  const [vUnit, setVUnit] = useState<string>('');
-  const [vNote, setVNote] = useState('');
-  const [lCamp, setLCamp] = useState('');
-  const [lSpot, setLSpot] = useState('');
-  const [carry, setCarry] = useState('');
   const [importCode, setImportCode] = useState('');
   const [legacyConfirm, setLegacyConfirm] = useState(false);
 
@@ -150,17 +132,22 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
     window.setTimeout(() => setMsg(''), 2400);
   };
 
-  const tabs: { id: Tab; label: string; count: number }[] = [
-    { id: 'people', label: '👤 人員', count: dict.people.length },
-    { id: 'vehicles', label: '🚗 車輛', count: dict.vehicles.length },
-    { id: 'items', label: '⭐ 行程', count: dict.savedItems?.length || 0 },
-    { id: 'locations', label: '📍 地點', count: dict.locations.length },
-    { id: 'carry', label: '🎒 物品', count: dict.materialsAndRules.length },
-    { id: 'options', label: '🗂 下拉選項', count: (dict.camps?.length || 0) + (dict.units?.length || 0) },
-  ];
-  const legacy = findLegacyDefaults(dict);
+  const peopleNames = dict.people.map((p) => p.rankName);
+  const plates = dict.vehicles.map((v) => v.plate);
+  const carryOptions = getCarryOptions(dict);
   const campOptions = dict.camps || [];
   const unitOptions = dict.units || [];
+  const typeOptions = dict.vehicleTypes || [];
+
+  const tabs: { id: Tab; label: string; count: number }[] = [
+    { id: 'people', label: '👤 人員', count: peopleNames.length + unitOptions.length },
+    { id: 'vehicles', label: '🚗 車輛', count: plates.length + typeOptions.length },
+    { id: 'locations', label: '📍 地點', count: dict.locations.length + campOptions.length },
+    { id: 'carry', label: '🎒 物品', count: carryOptions.length },
+    { id: 'items', label: '⭐ 常用行程', count: dict.savedItems?.length || 0 },
+  ];
+  const legacy = findLegacyDefaults(dict);
+  const saveMsg = (name: string, n: number) => flash(`已存檔${name} ${n} 個`);
 
   return (
     <div className="space-y-3 pb-28 md:pb-10">
@@ -169,7 +156,9 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
           aria-label="挑選常用帶回表單"
           className="sticky top-[3.6rem] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 shadow-card"
         >
-          <p className="text-sm font-extrabold text-amber-950">挑一項按「帶入」，會自動回到剛才的表單（已填的內容都還在）</p>
+          <p className="text-sm font-extrabold text-amber-950">
+            在「⭐ 常用行程」挑一筆按「帶入整筆」，會自動回到剛才的表單（已填的內容都還在）。人員、車輛、地點、物品存檔後，回表單就能從下拉選單選。
+          </p>
           <button
             type="button"
             onClick={onBack}
@@ -183,9 +172,9 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
         <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">⭐ 常用儲存</h1>
         <p className="text-sm text-slate-600">
-          存好的人員、車輛、行程、地點、物品，以及各表單的下拉選項（營區、單位）。新增／編輯行程時按表單上方「＋常用」來這裡，按「帶入」就填進表單；手填過的內容也會在輸入時出現提示。
+          人員、車輛、地點、物品都是<strong>下拉選項清單</strong>：一行一個，可直接貼上多行文字，存檔後新增／編輯行程的下拉選單就會出現。常用行程可一次帶入整筆。
         </p>
-        <div role="group" aria-label="常用分類" className="mt-3 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+        <div role="group" aria-label="常用分類" className="mt-3 grid grid-cols-3 gap-1.5 sm:grid-cols-5">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -259,157 +248,110 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
       {/* 人員 */}
       {tab === 'people' && (
         <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!pName.trim()) return;
-              upsertPersonInDict({
-                rankName: pName.trim(),
-                ...(pUnit ? { unit: pUnit } : {}),
-                ...(pPhone.trim() ? { phone: pPhone.trim() } : {}),
-              });
-              flash(`已存入「${pName.trim()}」`);
-              setPName('');
-              setPPhone('');
+          <OptionListEditor
+            id="fav-opt-people"
+            label="👤 人員"
+            hint="用在：主持長官、承辦人、與會人員、車長、駕駛的下拉選單。"
+            placeholder={'例：\n中尉王小明\n上士李大華\n下士陳小強'}
+            saved={peopleNames}
+            onSave={(list) => {
+              setDictPeopleNames(list);
+              saveMsg('人員', list.length);
             }}
-            className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_9rem_11rem_auto]"
-          >
-            <div>
-              <label htmlFor="fav-p-name" className="mb-1 block text-xs font-bold text-slate-600">
-                級職姓名
-              </label>
-              <input id="fav-p-name" value={pName} onChange={(e) => setPName(e.target.value)} placeholder="例：中尉王小明" className={inputCls} />
-            </div>
-            <div>
-              <label htmlFor="fav-p-unit" className="mb-1 block text-xs font-bold text-slate-600">
-                單位
-              </label>
-              <select id="fav-p-unit" value={pUnit} onChange={(e) => setPUnit(e.target.value)} className={inputCls}>
-                <option value="">（不填）</option>
-                {unitOptions.map((u) => (
-                  <option key={u} value={u}>
-                    {u}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="fav-p-phone" className="mb-1 block text-xs font-bold text-slate-600">
-                電話（選填）
-              </label>
-              <input id="fav-p-phone" type="tel" inputMode="tel" value={pPhone} onChange={(e) => setPPhone(e.target.value)} placeholder="0912-345-678" className={`${inputCls} font-mono`} />
-            </div>
-            <button type="submit" className={`${addBtnCls} sm:self-end`}>
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              加入
-            </button>
-          </form>
-          <ul className="space-y-1.5">
-            {dict.people.map((p) => (
-              <ListRow
-                key={p.rankName}
-                label={p.rankName}
-                onDelete={() => removePersonFromDict(p.rankName)}
-                {...pickProps([
-                  { text: '當承辦人', pick: { type: 'person', name: p.rankName, role: 'convenor' } },
-                  { text: '當主持長官', pick: { type: 'person', name: p.rankName, role: 'host' } },
-                  { text: '加入與會', pick: { type: 'person', name: p.rankName, role: 'attendee' } },
-                ])}
-              >
-                <strong>{p.rankName}</strong>
-                {p.unit && <span className="ml-2 text-slate-600">{p.unit}</span>}
-                {p.phone && <span className="ml-2 font-mono text-slate-600">{p.phone}</span>}
-              </ListRow>
-            ))}
-          </ul>
+          />
+          <OptionListEditor
+            id="fav-opt-units"
+            label="🏢 單位"
+            hint="用在：承辦人單位、車輛管理單位。"
+            placeholder={'例：\n甲單位\n乙單位\n丙單位'}
+            saved={unitOptions}
+            onSave={(list) => {
+              setDictOptionList('units', list);
+              saveMsg('單位', list.length);
+            }}
+          />
         </section>
       )}
 
       {/* 車輛 */}
       {tab === 'vehicles' && (
         <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-          <p className="text-xs text-slate-600">只存「車號＋管理單位」，不綁人名（人會輪調，派車時再填車長、駕駛）。</p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!vPlate.trim()) return;
-              upsertVehicleInDict({
-                plate: vPlate.trim(),
-                icon: vIcon,
-                purpose: '',
-                custodianUnit: vUnit.trim(),
-                ...(vNote.trim() ? { note: vNote.trim() } : {}),
-              });
-              flash(`已存入車號「${vPlate.trim().toUpperCase()}」`);
-              setVPlate('');
-              setVNote('');
+          <OptionListEditor
+            id="fav-opt-plates"
+            label="🚗 車號"
+            hint="用在：派車的「車號」下拉選單。只存車號，不綁人名（車長、駕駛派車時再選）。"
+            placeholder={'例：\nAB-1234\nCD-5678'}
+            saved={plates}
+            upper
+            onSave={(list) => {
+              setDictPlates(list);
+              saveMsg('車號', list.length);
             }}
-            className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_7rem_9rem_1fr_auto]"
-          >
-            <div>
-              <label htmlFor="fav-v-plate" className="mb-1 block text-xs font-bold text-slate-600">
-                車號
-              </label>
-              <input id="fav-v-plate" value={vPlate} onChange={(e) => setVPlate(e.target.value)} autoCapitalize="characters" autoCorrect="off" spellCheck={false} placeholder="例：AB-1234" className={`${inputCls} font-mono`} />
-            </div>
-            <div>
-              <label htmlFor="fav-v-icon" className="mb-1 block text-xs font-bold text-slate-600">
-                車型
-              </label>
-              <select id="fav-v-icon" value={vIcon} onChange={(e) => setVIcon(e.target.value as '🚗' | '🚛')} className={inputCls}>
-                <option value="🚗">🚗 小車</option>
-                <option value="🚛">🚛 大車</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="fav-v-unit" className="mb-1 block text-xs font-bold text-slate-600">
-                管理單位
-              </label>
-              <select id="fav-v-unit" value={vUnit} onChange={(e) => setVUnit(e.target.value)} className={inputCls}>
-                <option value="">（不填）</option>
-                {unitOptions.map((u) => (
-                  <option key={u} value={u}>
-                    {u}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="fav-v-note" className="mb-1 block text-xs font-bold text-slate-600">
-                備註（選填）
-              </label>
-              <input id="fav-v-note" value={vNote} onChange={(e) => setVNote(e.target.value)} placeholder="例：附尾門" className={inputCls} />
-            </div>
-            <button type="submit" className={`${addBtnCls} sm:self-end`}>
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              加入
-            </button>
-          </form>
-          <ul className="space-y-1.5">
-            {dict.vehicles.map((v) => (
-              <ListRow
-                key={v.plate}
-                label={v.plate}
-                onDelete={() => removeVehicleFromDict(v.plate)}
-                {...pickProps([{ text: '帶入派車', pick: { type: 'vehicle', plate: v.plate } }])}
-              >
-                <strong className="font-mono">
-                  {v.icon}
-                  {v.plate}
-                </strong>
-                {v.custodianUnit && <span className="ml-2 text-slate-600">{v.custodianUnit}</span>}
-                {v.note && <span className="ml-2 text-slate-500">（{v.note}）</span>}
-              </ListRow>
-            ))}
-          </ul>
+          />
+          <OptionListEditor
+            id="fav-opt-types"
+            label="🚙 車型"
+            hint="用在：派車的「車型」下拉選單。名稱含「大」「卡」「貨」或 🚛 會用 🚛 圖示，其餘用 🚗。"
+            placeholder={'例：\n小客車\n廂型車\n大貨車'}
+            saved={typeOptions}
+            onSave={(list) => {
+              setDictOptionList('vehicleTypes', list);
+              saveMsg('車型', list.length);
+            }}
+          />
         </section>
       )}
 
-      {/* 行程 */}
+      {/* 地點 */}
+      {tab === 'locations' && (
+        <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+          <OptionListEditor
+            id="fav-opt-locs"
+            label="📍 地點"
+            hint="用在：行程地點、派車 🚩集合點、➡️ 前往地點的下拉選單。營區內地點可寫成「營區－位置」。"
+            placeholder={'例：\n甲營區－甲棟前集合場\n甲營區－中山室\n某某車站前站'}
+            saved={dict.locations}
+            onSave={(list) => {
+              setDictOptionList('locations', list);
+              saveMsg('地點', list.length);
+            }}
+          />
+          <OptionListEditor
+            id="fav-opt-camps"
+            label="🏕 營區"
+            hint="用在：新增行程「地點」的營區下拉選單（選了營區，地點選單只列該營區的位置）。"
+            placeholder={'例：\n甲營區\n乙營區'}
+            saved={campOptions}
+            onSave={(list) => {
+              setDictOptionList('camps', list);
+              saveMsg('營區', list.length);
+            }}
+          />
+        </section>
+      )}
+
+      {/* 物品 */}
+      {tab === 'carry' && (
+        <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+          <OptionListEditor
+            id="fav-opt-carry"
+            label="🎒 攜帶物品"
+            hint="用在：攜帶物品的下拉選單。"
+            placeholder={'例：\n筆記本\n會議資料\n摺疊桌*1張'}
+            saved={carryOptions}
+            onSave={(list) => {
+              setDictOptionList('materialsAndRules', list);
+              saveMsg('物品', list.length);
+            }}
+          />
+        </section>
+      )}
+
+      {/* 常用行程 */}
       {tab === 'items' && (
         <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
           <p className="text-xs text-slate-600">
-            在工管表卡片按「⭐ 存常用」即可加入；新增時按「＋常用」→ 這裡按「帶入」，一次填好全部欄位（時間、人員請再確認）。
+            在工管表卡片按「⭐ 存常用」即可加入；新增時按「＋常用」→ 這裡按「帶入整筆」，一次填好全部欄位（時間、人員請再確認）。
           </p>
           {(dict.savedItems || []).length === 0 ? (
             <p className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-sm text-slate-500">
@@ -424,7 +366,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
                     key={t.id}
                     label={t.name}
                     onDelete={() => removeSavedItem(t.id)}
-                    {...pickProps([{ text: '帶入整筆', pick: { type: 'template', id: t.id } }])}
+                    {...(picking ? { pickText: '帶入整筆', onPick: () => handlePick({ type: 'template', id: t.id }) } : {})}
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className={`rounded-full px-2 py-0.5 text-xs font-bold ring-1 ${KIND_META[k].badge}`}>
@@ -448,127 +390,6 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
               })}
             </ul>
           )}
-        </section>
-      )}
-
-      {/* 地點 */}
-      {tab === 'locations' && (
-        <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!lSpot.trim()) return;
-              const loc = lCamp ? `${lCamp}－${lSpot.trim()}` : lSpot.trim();
-              addStringItemToDict('locations', loc);
-              flash(`已存入「${loc}」`);
-              setLSpot('');
-            }}
-            className="grid grid-cols-1 gap-2 sm:grid-cols-[10rem_1fr_auto]"
-          >
-            <div>
-              <label htmlFor="fav-l-camp" className="mb-1 block text-xs font-bold text-slate-600">
-                營區
-              </label>
-              <select id="fav-l-camp" value={lCamp} onChange={(e) => setLCamp(e.target.value)} className={`${inputCls} font-bold`}>
-                <option value="">（不分營區）</option>
-                {campOptions.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="fav-l-spot" className="mb-1 block text-xs font-bold text-slate-600">
-                精準位置
-              </label>
-              <input id="fav-l-spot" value={lSpot} onChange={(e) => setLSpot(e.target.value)} placeholder={lCamp ? '例：甲棟前集合場' : '例：某某車站前站'} className={inputCls} />
-            </div>
-            <button type="submit" className={`${addBtnCls} sm:self-end`}>
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              加入
-            </button>
-          </form>
-          <ul className="space-y-1.5">
-            {dict.locations.map((l) => (
-              <ListRow
-                key={l}
-                label={l}
-                onDelete={() => removeStringItemFromDict('locations', l)}
-                {...pickProps([{ text: '帶入地點', pick: { type: 'location', value: l } }])}
-              >
-                {l}
-              </ListRow>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {/* 物品 */}
-      {tab === 'carry' && (
-        <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!carry.trim()) return;
-              addStringItemToDict('materialsAndRules', carry.trim());
-              flash(`已存入「${carry.trim()}」`);
-              setCarry('');
-            }}
-            className="flex gap-2"
-          >
-            <label htmlFor="fav-carry" className="visually-hidden">
-              攜帶物品
-            </label>
-            <input id="fav-carry" value={carry} onChange={(e) => setCarry(e.target.value)} placeholder="例：會議資料、摺疊桌*1張" className={inputCls} />
-            <button type="submit" className={addBtnCls}>
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              加入
-            </button>
-          </form>
-          <ul className="space-y-1.5">
-            {dict.materialsAndRules.map((c) => (
-              <ListRow
-                key={c}
-                label={c}
-                onDelete={() => removeStringItemFromDict('materialsAndRules', c)}
-                {...pickProps([{ text: '帶入物品', pick: { type: 'carry', value: c } }])}
-              >
-                {c}
-              </ListRow>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {/* 下拉選項 */}
-      {tab === 'options' && (
-        <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-          <p className="text-sm text-slate-700">
-            各表單的「營區」「單位」下拉選單只會出現這裡設定的選項（一開始是空的）。可直接貼上多行文字，<strong>一行一個</strong>，空行與重複會自動略過。
-          </p>
-          <OptionListEditor
-            id="fav-opt-camps"
-            label="🏕 營區"
-            hint="用在：新增行程的地點、常用地點。"
-            placeholder={'例：\n甲營區\n乙營區\n營外'}
-            saved={campOptions}
-            onSave={(list) => {
-              setDictOptionList('camps', list);
-              flash(`已存檔營區選項 ${list.length} 個`);
-            }}
-          />
-          <OptionListEditor
-            id="fav-opt-units"
-            label="🏢 單位"
-            hint="用在：承辦人單位、車輛管理單位、常用人員／車輛。"
-            placeholder={'例：\n甲單位\n乙單位\n丙單位'}
-            saved={unitOptions}
-            onSave={(list) => {
-              setDictOptionList('units', list);
-              flash(`已存檔單位選項 ${list.length} 個`);
-            }}
-          />
         </section>
       )}
 

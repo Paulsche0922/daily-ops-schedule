@@ -460,6 +460,9 @@ function parseVehicleLine(text: string, idSeed: number): VehicleEntry | null {
   }
   const cmd = text.match(/車長[：:\s]*([^｜|，,、\s]+)/)?.[1] || '';
   const drv = text.match(/駕駛[：:\s]*([^｜|，,、\s]+)/)?.[1] || '';
+  // 車型：我們輸出的「車號（車型）」
+  const after = text.slice((pm.index ?? 0) + pm[0].length);
+  const vehicleType = after.match(/^\s*[（(]([^）)]{1,12})[）)]/)?.[1]?.trim() || '';
   return {
     id: `veh-p${idSeed}-${Math.random().toString(36).slice(2, 6)}`,
     icon: /🚛|大車|卡車|3\.5T|大貨/.test(text) ? '🚛' : '🚗',
@@ -469,6 +472,7 @@ function parseVehicleLine(text: string, idSeed: number): VehicleEntry | null {
     operatingUnit: unit,
     commander: cmd.replace(/\(.*\)|（.*）/, ''),
     driver: drv.replace(/\(.*\)|（.*）/, ''),
+    ...(vehicleType ? { vehicleType } : {}),
   };
 }
 

@@ -14,11 +14,11 @@ import {
   Save,
   Search,
   Share2,
-  Shield,
   Undo2,
 } from 'lucide-react';
 import { PasteImportModal } from '../components/PasteImportModal';
 import { ReorderList, type ReorderToken } from '../components/ReorderList';
+import { RosterPanel } from '../components/RosterPanel';
 import { UnifiedCard } from '../components/UnifiedCard';
 import { buildSavedTemplate, UnifiedEditorModal } from '../components/UnifiedEditor';
 import { createDefaultScheduleDoc } from '../data/defaultSeeds';
@@ -83,8 +83,6 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const [exportMsg, setExportMsg] = useState('');
   const [editing, setEditing] = useState<ScheduleItem | null>(null);
   const [editorTitle, setEditorTitle] = useState('');
-  const [rosterOpen, setRosterOpen] = useState(false);
-  const [rosterDraft, setRosterDraft] = useState<DailyScheduleDoc | null>(null);
   const [showLinePreview, setShowLinePreview] = useState(false);
   const [pending, setPending] = useState<PendingOrder | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
@@ -705,98 +703,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         </div>
       )}
 
-      {/* 留職編組 */}
-      <section className="rounded-2xl border border-slate-200 bg-white shadow-card">
-        <button
-          type="button"
-          onClick={() => {
-            setRosterOpen((v) => !v);
-            setRosterDraft(null);
-          }}
-          aria-expanded={rosterOpen}
-          className="flex min-h-[48px] w-full items-center justify-between px-4 text-left text-sm font-extrabold text-slate-900"
-        >
-          <span className="inline-flex items-center gap-2">
-            <Shield className="h-4 w-4 text-emerald-600" aria-hidden="true" />
-            留職編組／戰情中心
-          </span>
-          {rosterOpen ? <ChevronUp className="h-4 w-4" aria-hidden="true" /> : <ChevronDown className="h-4 w-4" aria-hidden="true" />}
-        </button>
-        {rosterOpen && dailyDoc && (
-          <div className="space-y-2 border-t border-slate-100 p-4 text-sm">
-            {rosterDraft ? (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  await saveDailyScheduleDoc(rosterDraft);
-                  setRosterDraft(null);
-                  flash('✅ 留職編組已更新');
-                }}
-                className="grid grid-cols-1 gap-2 sm:grid-cols-2"
-              >
-                {(
-                  [
-                    ['dutyRoster', 'unitCommander', '留守主官'],
-                    ['dutyRoster', 'dutyOfficer', '值日官'],
-                    ['commandPostRoster', 'commander', '戰情中心留守主官'],
-                    ['commandPostRoster', 'seniorOfficer', '戰情中心高勤官'],
-                    ['commandPostRoster', 'controller', '指管長'],
-                  ] as const
-                ).map(([group, key, label]) => (
-                  <div key={`${group}-${key}`}>
-                    <label htmlFor={`roster-${key}`} className="mb-1 block text-xs font-bold text-slate-600">
-                      {label}
-                    </label>
-                    <input
-                      id={`roster-${key}`}
-                      type="text"
-                      value={(rosterDraft[group] as Record<string, string>)[key] || ''}
-                      onChange={(e) =>
-                        setRosterDraft({
-                          ...rosterDraft,
-                          [group]: { ...rosterDraft[group], [key]: e.target.value },
-                        })
-                      }
-                      className="min-h-[44px] w-full rounded-xl border border-slate-400 px-3 text-base"
-                    />
-                  </div>
-                ))}
-                <div className="flex gap-2 sm:col-span-2">
-                  <button type="submit" className="min-h-[44px] rounded-xl bg-emerald-600 px-4 font-bold text-white">
-                    儲存
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRosterDraft(null)}
-                    className="min-h-[44px] rounded-xl border border-slate-300 px-4 font-bold text-slate-700"
-                  >
-                    取消
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <>
-                <p>
-                  留守主官：<strong>{dailyDoc.dutyRoster.unitCommander || '未填'}</strong>｜值日官：
-                  <strong>{dailyDoc.dutyRoster.dutyOfficer || '未填'}</strong>
-                </p>
-                <p>
-                  戰情中心：<strong>{dailyDoc.commandPostRoster.commander || '未填'}</strong>｜高勤官：
-                  <strong>{dailyDoc.commandPostRoster.seniorOfficer || '未填'}</strong>｜指管長：
-                  <strong>{dailyDoc.commandPostRoster.controller || '未填'}</strong>
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setRosterDraft(JSON.parse(JSON.stringify(dailyDoc)))}
-                  className="min-h-[44px] rounded-xl border border-slate-300 px-4 font-bold text-slate-700 print:hidden"
-                >
-                  修改
-                </button>
-              </>
-            )}
-          </div>
-        )}
-      </section>
+      {/* 留職編組：貼上訊息 → 自動整理 → 一鍵複製／看全文 */}
+      <RosterPanel doc={docForExport} onSave={saveDailyScheduleDoc} />
 
       {pending ? (
         /* 拖曳後的存檔列 */

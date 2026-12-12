@@ -196,6 +196,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
                       {v.icon}
                       {v.plate}
                     </span>
+                    {v.vehicleType ? `（${v.vehicleType}）` : ''}
                     {v.custodianUnit ? `｜${v.custodianUnit}` : ''}
                     {v.commander ? `｜車長 ${v.commander}` : ''}
                     {v.driver ? `｜駕駛 ${v.driver}` : ''}

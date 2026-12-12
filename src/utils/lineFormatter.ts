@@ -12,6 +12,7 @@ import {
   toUnified,
   type DaySection,
 } from './unified';
+import { rosterTextOf } from './rosterParser';
 
 dayjs.locale('zh-tw');
 
@@ -131,7 +132,7 @@ export function formatSingleItemToLine(
         const cmdPhone = options.includePhone && v.commanderPhone ? `(${v.commanderPhone})` : '';
         const drvPhone = options.includePhone && v.driverPhone ? `(${v.driverPhone})` : '';
         const segs = [
-          `${v.icon}${v.plate.trim() || '車號待補'}`,
+          `${v.icon}${v.plate.trim() || '車號待補'}${has(v.vehicleType) ? `（${(v.vehicleType || '').trim()}）` : ''}`,
           has(v.custodianUnit) ? v.custodianUnit.trim() : '',
           has(v.commander) ? `車長：${v.commander.trim()}${cmdPhone}` : '',
           has(v.driver) ? `駕駛：${v.driver.trim()}${drvPhone}` : '',
@@ -188,22 +189,9 @@ export function formatDailyScheduleToLine(
 
   const body = blocks.length > 0 ? blocks.join('\n\n') : '（本日尚無排定行程）';
 
-  const footerLines: string[] = [];
-  const { dutyRoster, commandPostRoster } = doc;
-  if (dutyRoster?.unitCommander || dutyRoster?.dutyOfficer) {
-    footerLines.push('🌟留職編組');
-    if (dutyRoster.unitCommander) footerLines.push(`留守主官：${dutyRoster.unitCommander}`);
-    if (dutyRoster.dutyOfficer) footerLines.push(`值日官：${dutyRoster.dutyOfficer}`);
-  }
-  if (commandPostRoster?.commander || commandPostRoster?.seniorOfficer || commandPostRoster?.controller) {
-    if (footerLines.length > 0 && !options.compact) footerLines.push('');
-    footerLines.push('🌟防衛部戰情中心');
-    if (commandPostRoster.commander) footerLines.push(`留守主官：${commandPostRoster.commander}`);
-    if (commandPostRoster.seniorOfficer) footerLines.push(`戰情中心高勤官：${commandPostRoster.seniorOfficer}`);
-    if (commandPostRoster.controller) footerLines.push(`指管長：${commandPostRoster.controller}`);
-  }
+  const footer = rosterTextOf(doc, options.compact);
 
-  return [`${header}\n${summary}`, body, footerLines.join('\n')].filter(Boolean).join('\n\n');
+  return [`${header}\n${summary}`, body, footer].filter(Boolean).join('\n\n');
 }
 
 /**

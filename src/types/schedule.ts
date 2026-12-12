@@ -47,6 +47,7 @@ export interface VehicleEntry {
   note?: string;          // 彈性備註（如：附尾門／隨車細節，不綁死人員）
   assemblyPoint?: string; // 集結上車地點（選填）
   destination?: string;   // 前往地點（選填）
+  vehicleType?: string;   // 車型（從「常用儲存 → 車型」下拉選取，選填）
 }
 
 export interface VehicleGroup {
@@ -137,6 +138,8 @@ export interface DailyScheduleDoc {
     seniorOfficer: string; // 戰情中心高勤官
     controller: string;    // 指管長
   };
+  /** 留職編組全文（貼上別人整理好的訊息後自動整理；有值時 LINE 頁尾以此為準） */
+  rosterText?: string;
   approvedAt?: number;
   updatedAt: number;
 }
@@ -158,6 +161,7 @@ export interface PersonalDictionary {
   savedItems?: SavedItemTemplate[]; // ⭐ 常用行程
   camps?: string[];  // 🗂 下拉選項：營區（一行一個，預設空白）
   units?: string[];  // 🗂 下拉選項：單位（一行一個，預設空白）
+  vehicleTypes?: string[]; // 🗂 下拉選項：車型（一行一個，預設空白）
 }
 
 // 輔助業務型別（範本、軟積木、衝突警示、LINE 解析預覽、系統設定）
