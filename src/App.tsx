@@ -96,7 +96,7 @@ export function App() {
   };
 
   return (
-    <div id="app-shell" className="min-h-dvh w-full max-w-full overflow-x-hidden bg-slate-50">
+    <div id="app-shell" className="min-h-dvh w-full max-w-full bg-slate-50">
       <a href="#main-content" className="visually-hidden">
         跳至主要內容區
       </a>

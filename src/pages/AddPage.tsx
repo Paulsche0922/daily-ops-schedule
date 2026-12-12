@@ -36,7 +36,7 @@ export const AddPage: React.FC<AddPageProps> = ({ onGoBoard, onOpenFavorites }) 
   const activeCount = sortByTime(dayItems.filter((it) => it.isEnabled && it.reviewStatus !== 'rejected')).length;
 
   return (
-    <div className="space-y-3 pb-48 md:pb-24">
+    <div className="space-y-3 pb-[calc(11rem+env(safe-area-inset-bottom,0px))] md:pb-24">
       <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
         <div>
           <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">➕ 新增行程／會議</h1>
@@ -77,7 +77,7 @@ export const AddPage: React.FC<AddPageProps> = ({ onGoBoard, onOpenFavorites }) 
               type="date"
               value={date}
               onChange={(e) => e.target.value && setDate(e.target.value)}
-              className="min-h-[44px] rounded-xl border border-slate-400 px-2 font-mono text-base"
+              className="min-h-[44px] min-w-0 max-w-full rounded-xl border border-slate-400 bg-white px-2.5 font-mono text-base"
             />
           </div>
           <p className="mt-1.5 text-xs text-slate-500">

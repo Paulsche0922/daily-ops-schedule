@@ -5,6 +5,7 @@
 @layer base {
   :root {
     --target-size: 44px;
+    --mobile-nav-offset: calc(4.25rem + env(safe-area-inset-bottom, 0px));
     color-scheme: light;
   }
 
@@ -12,7 +13,13 @@
     font-family: "Noto Sans TC", system-ui, -apple-system, BlinkMacSystemFont, "Microsoft JhengHei", sans-serif;
     scroll-behavior: smooth;
     scroll-padding-top: 5rem;
-    scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+    scroll-padding-bottom: calc(12.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  @media (min-width: 768px) {
+    html {
+      scroll-padding-bottom: 5rem;
+    }
   }
 
   body {
@@ -118,4 +125,48 @@
   cursor: grabbing !important;
   -webkit-user-select: none;
   user-select: none;
+}
+
+/* 時間（起訖）響應式容器：窄螢幕／窄卡片上下排列，寬度足夠（>= 26rem）維持桌機雙欄 */
+.time-range-box {
+  container: time-range / inline-size;
+}
+.time-range-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+@container time-range (inline-size >= 26rem) {
+  .time-range-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    max-inline-size: 28rem;
+  }
+}
+
+/* iPhone Safari 原生時間輸入框寬度與對齊修正（避免 WebKit 最小寬度撐破卡片、貼齊卡片內緣） */
+.time-input {
+  display: flex;
+  align-items: center;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  margin: 0;
+  box-sizing: border-box;
+  -webkit-appearance: none;
+  appearance: none;
+  text-align: left;
+}
+.time-input::-webkit-date-and-time-value {
+  text-align: left;
+}
+
+/* 表單底部黏貼儲存列：手機避開底部導覽與 iPhone 安全區，桌機貼近底邊 */
+.editor-action-bar {
+  bottom: var(--mobile-nav-offset);
+}
+@media (min-width: 768px) {
+  .editor-action-bar {
+    bottom: 0.75rem;
+  }
 }

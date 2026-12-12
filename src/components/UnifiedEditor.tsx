@@ -38,7 +38,7 @@ import { ModalDialog } from './ModalDialog';
 
 // ───────────────────────── 共用樣式 ─────────────────────────
 const inputCls =
-  'min-h-[48px] w-full rounded-xl border border-slate-400 bg-white px-3 text-base text-slate-900 placeholder:text-slate-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-600';
+  'min-h-[48px] w-full min-w-0 max-w-full box-border rounded-xl border border-slate-400 bg-white px-3 text-base text-slate-900 placeholder:text-slate-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-600';
 const addBtnCls =
   'inline-flex min-h-[48px] shrink-0 items-center gap-1 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-800';
 const subLabelCls = 'mb-1 block text-xs font-bold text-slate-600';
@@ -987,43 +987,50 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
       {/* 1 時間（起訖） */}
       <FieldCard num={1} label="時間（起訖）">
-        <div className="grid grid-cols-2 gap-2 sm:max-w-md">
-          <div>
-            <label htmlFor={`${uid}-start`} className={subLabelCls}>
-              開始 <span className="text-red-600">*</span>
-            </label>
-            <input
-              id={`${uid}-start`}
-              type="time"
-              step={300}
-              disabled={value.isTBD}
-              value={hhmmToInput(value.startTime)}
-              onChange={(e) => patch({ startTime: inputToHhmm(e.target.value) })}
-              className={`${inputCls} font-mono disabled:bg-slate-100 disabled:text-slate-400`}
-            />
+        <div className="time-range-box">
+          <div className="time-range-grid">
+            <div className="min-w-0">
+              <label htmlFor={`${uid}-start`} className={subLabelCls}>
+                開始 <span className="text-red-600">*</span>
+              </label>
+              <input
+                id={`${uid}-start`}
+                type="time"
+                step={300}
+                disabled={value.isTBD}
+                value={hhmmToInput(value.startTime)}
+                onChange={(e) => patch({ startTime: inputToHhmm(e.target.value) })}
+                className={`${inputCls} time-input font-mono disabled:bg-slate-100 disabled:text-slate-400`}
+              />
+            </div>
+            <div className="min-w-0">
+              <label htmlFor={`${uid}-end`} className={subLabelCls}>
+                結束（選填）
+              </label>
+              <input
+                id={`${uid}-end`}
+                type="time"
+                step={300}
+                disabled={value.isTBD}
+                value={hhmmToInput(value.endTime)}
+                onChange={(e) => patch({ endTime: inputToHhmm(e.target.value) })}
+                aria-invalid={Boolean(timeOrderBad) || undefined}
+                aria-describedby={timeOrderBad ? `${uid}-time-err` : undefined}
+                className={`${inputCls} time-input font-mono disabled:bg-slate-100 disabled:text-slate-400 ${
+                  timeOrderBad ? '!border-red-500 !bg-red-50/40' : ''
+                }`}
+              />
+            </div>
           </div>
-          <div>
-            <label htmlFor={`${uid}-end`} className={subLabelCls}>
-              結束（選填）
-            </label>
-            <input
-              id={`${uid}-end`}
-              type="time"
-              step={300}
-              disabled={value.isTBD}
-              value={hhmmToInput(value.endTime)}
-              onChange={(e) => patch({ endTime: inputToHhmm(e.target.value) })}
-              aria-invalid={Boolean(timeOrderBad) || undefined}
-              aria-describedby={timeOrderBad ? `${uid}-time-err` : undefined}
-              className={`${inputCls} font-mono disabled:bg-slate-100 disabled:text-slate-400`}
-            />
-          </div>
-        </div>
-        {timeOrderBad && (
-          <p id={`${uid}-time-err`} role="alert" className="text-sm font-bold text-red-700">
-            ⚠️ 結束時間要晚於開始時間
+          <p
+            id={`${uid}-time-err`}
+            role="alert"
+            aria-live="polite"
+            className="mt-1.5 min-h-[1.25rem] break-words text-sm font-bold leading-5 text-red-700"
+          >
+            {timeOrderBad ? '⚠️ 結束時間要晚於開始時間' : ''}
           </p>
-        )}
+        </div>
         <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-bold text-slate-700">
           <input
             type="checkbox"
@@ -1292,8 +1299,8 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
       {/* 6 攜帶物品：下拉＋數量 */}
       <FieldCard num={6} label="攜帶物品" hint="選物品、填數量，按加入；同一品項再加一次會更新數量。">
-        <div className="grid grid-cols-[1fr_6.5rem] gap-2 sm:grid-cols-[1fr_8rem_auto]">
-          <div>
+        <div className="grid grid-cols-[minmax(0,1fr)_6.5rem] gap-2 sm:grid-cols-[minmax(0,1fr)_8rem_auto]">
+          <div className="min-w-0">
             <label htmlFor={`${uid}-carry`} className={subLabelCls}>
               物品
             </label>
@@ -1736,7 +1743,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       </p>
 
       {/* 動作列 */}
-      <div className={`sticky z-10 space-y-2 ${inModal ? 'bottom-0' : 'bottom-[4.75rem] md:bottom-3'} rounded-2xl border border-slate-200 bg-white/95 p-3 shadow-elevated backdrop-blur`}>
+      <div className={`sticky z-10 space-y-2 ${inModal ? 'bottom-0' : 'editor-action-bar'} rounded-2xl border border-slate-200 bg-white/95 p-3 shadow-elevated backdrop-blur`}>
         <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-bold text-slate-700">
           <input
             type="checkbox"
