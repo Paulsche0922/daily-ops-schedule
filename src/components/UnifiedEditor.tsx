@@ -1,17 +1,30 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronUp, Plus, Star, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronUp, Phone, Plus, Star, Trash2, X } from 'lucide-react';
 import {
-  addStringItemToDict,
-  getCarryOptions,
+  getAllPlaces,
+  getAreas,
+  getCarryCatalog,
   getPersonalDictionary,
+  getSpots,
+  getUnitOptions,
+  importCarry,
+  importPeople,
+  importPlaces,
+  importVehicles,
+  isKnownPlace,
+  placeText,
+  quickList,
+  splitPlace,
   subscribePersonalDictionary,
-  upsertPersonInDict,
-  upsertVehicleInDict,
+  touchQuick,
+  upsertSavedItem,
+  vehicleIconFor,
 } from '../services/personalDictService';
-import type { ItemKind, PersonalDictionary, SavedItemTemplate, ScheduleItem, VehicleEntry } from '../types/schedule';
+import type { ItemKind, PersonalDictionary, QuickKey, SavedItemTemplate, ScheduleItem, VehicleEntry } from '../types/schedule';
 import { checkCandidateConflicts, normalizePersonKey } from '../utils/conflictEngine';
 import { formatSingleItemToLine, getSmartLocationLabels } from '../utils/lineFormatter';
 import { takePendingPick, type FavPick } from '../utils/favBridge';
+import { formatCarry, normalizePlate, splitCarry } from '../utils/dictPaste';
 import {
   clearTimeConfirmWarnings,
   computeEndTime,
@@ -28,21 +41,8 @@ const inputCls =
   'min-h-[48px] w-full rounded-xl border border-slate-400 bg-white px-3 text-base text-slate-900 placeholder:text-slate-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-600';
 const addBtnCls =
   'inline-flex min-h-[48px] shrink-0 items-center gap-1 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-800';
+const subLabelCls = 'mb-1 block text-xs font-bold text-slate-600';
 
-/** 依「常用儲存 → 下拉選項」的營區清單動態比對「營區－位置」前綴 */
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-function buildCampPrefixRe(camps: string[]): RegExp | null {
-  const list = camps.map((c) => c.trim()).filter(Boolean).sort((a, b) => b.length - a.length);
-  if (list.length === 0) return null;
-  return new RegExp(`^(${list.map(escapeRe).join('|')})\\s*[－\\-—:：]\\s*`);
-}
-/** 下拉選單：清單＋目前值（目前值不在清單時仍保留，避免被清掉） */
-function withCurrent(list: string[], current?: string): string[] {
-  const c = (current || '').trim();
-  return c && !list.includes(c) ? [...list, c] : list;
-}
 /** 起訖時間 → 分鐘數（結束須晚於開始，否則回傳 undefined） */
 function spanMinutes(start: string, end: string): number | undefined {
   if (!/^\d{4}$/.test(start) || !/^\d{4}$/.test(end)) return undefined;
@@ -54,129 +54,254 @@ function spanMinutes(start: string, end: string): number | undefined {
 type Opt = { value: string; label?: string };
 const MANUAL = '__manual__';
 
-/** 車型 → 圖示：名稱含「大／卡／貨」或 🚛 用 🚛，其餘 🚗 */
+/** 車型 → 圖示：名稱含「大／卡／貨／噸」或 🚛 用 🚛，其餘 🚗 */
 export function vehicleIconForType(type?: string): '🚗' | '🚛' {
-  return /🚛|大|卡|貨/.test(type || '') ? '🚛' : '🚗';
+  return vehicleIconFor(type);
 }
 
-/**
- * 單選下拉：選項來自「常用儲存」清單；最後一項「✏️ 手動輸入…」可自己打字。
- * 目前值不在清單裡時自動切到手動輸入，不會被清掉。
- */
-const DictSelect: React.FC<{
-  id: string;
-  value: string;
-  options: Opt[];
-  onChange: (v: string) => void;
-  exclude?: string[];
-  placeholder?: string;
-  emptyLabel?: string;
-  mono?: boolean;
-  upper?: boolean;
-  invalid?: boolean;
-  describedBy?: string;
-  listName?: string;
-}> = ({ id, value, options, onChange, exclude = [], placeholder, emptyLabel = '（不填）', mono, upper, invalid, describedBy, listName = '常用儲存' }) => {
-  const [manual, setManual] = useState(false);
-  const ex = new Set(exclude.map((x) => x.trim()).filter((x) => x && x !== value));
-  const seen = new Set<string>();
-  const opts = options.filter((o) => {
-    if (!o.value || seen.has(o.value) || ex.has(o.value)) return false;
-    seen.add(o.value);
-    return true;
-  });
-  const inList = opts.some((o) => o.value === value);
-  const showManual = manual || (value.trim() !== '' && !inList) || opts.length === 0;
-  const textInput = (
-    <input
-      id={opts.length === 0 ? id : `${id}-manual`}
-      type="text"
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      autoFocus={manual && opts.length > 0}
-      autoComplete="off"
-      autoCapitalize={upper ? 'characters' : undefined}
-      autoCorrect={upper ? 'off' : undefined}
-      spellCheck={upper ? false : undefined}
-      aria-label={opts.length === 0 ? undefined : '手動輸入'}
-      aria-invalid={invalid || undefined}
-      aria-describedby={describedBy}
-      placeholder={placeholder}
-      className={`${inputCls} ${mono ? 'font-mono' : ''}`}
-    />
-  );
-  if (opts.length === 0) {
-    return (
-      <div className="space-y-1">
-        {textInput}
-        <p className="text-xs text-slate-500">想用下拉選？到「{listName}」設定清單（一行一個）。</p>
-      </div>
-    );
-  }
-  return (
-    <div className="space-y-1.5">
-      <select
-        id={id}
-        value={showManual ? MANUAL : value}
-        onChange={(e) => {
-          const v = e.target.value;
-          if (v === MANUAL) {
-            setManual(true);
-            return;
-          }
-          setManual(false);
-          onChange(v);
-        }}
-        aria-invalid={invalid || undefined}
-        aria-describedby={describedBy}
-        className={`${inputCls} ${mono ? 'font-mono' : ''}`}
+/** 「還沒在常用儲存，要存起來嗎？」 */
+const SavePrompt: React.FC<{
+  text: string;
+  onSave: () => void;
+  onSkip: () => void;
+  saveLabel?: string;
+  saveDisabled?: boolean;
+  note?: string;
+}> = ({ text, onSave, onSkip, saveLabel = '💾 存到常用', saveDisabled, note }) => (
+  <div role="status" className="space-y-1.5 rounded-xl bg-sky-50 px-3 py-2 ring-1 ring-sky-300">
+    <p className="text-sm font-bold text-sky-950">{text}</p>
+    {note && <p className="text-xs font-bold text-amber-800">{note}</p>}
+    <div className="flex flex-wrap gap-2">
+      <button
+        type="button"
+        onClick={onSave}
+        disabled={saveDisabled}
+        className="min-h-[44px] rounded-xl bg-sky-700 px-4 text-sm font-extrabold text-white hover:bg-sky-800 disabled:opacity-50"
       >
-        <option value="">{emptyLabel}</option>
-        {opts.map((o) => (
-          <option key={o.value} value={o.value}>
+        {saveLabel}
+      </button>
+      <button
+        type="button"
+        onClick={onSkip}
+        className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700"
+      >
+        這次就好
+      </button>
+    </div>
+  </div>
+);
+
+/** ⚡ 快選按鈕列（最多 15 個，最近用過的排前面） */
+const QuickChips: React.FC<{
+  label: string;
+  options: Opt[];
+  selected?: string[];
+  exclude?: string[];
+  onPick: (v: string) => void;
+}> = ({ label, options, selected = [], exclude = [], onPick }) => {
+  const ex = new Set(exclude.map((x) => x.trim()).filter(Boolean));
+  const list = options.filter((o) => o.value && !ex.has(o.value));
+  if (list.length === 0) return null;
+  return (
+    <div role="group" aria-label={label} className="flex flex-wrap gap-1.5">
+      {list.map((o) => {
+        const on = selected.includes(o.value);
+        return (
+          <button
+            key={o.value}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onPick(o.value)}
+            className={`min-h-[44px] rounded-xl px-3 text-sm font-bold ring-1 transition ${
+              on
+                ? 'bg-emerald-600 text-white ring-emerald-700'
+                : 'bg-white text-slate-800 ring-slate-300 hover:bg-emerald-50 hover:ring-emerald-400'
+            }`}
+          >
+            {on ? '✓ ' : ''}
             {o.label || o.value}
-          </option>
-        ))}
-        <option value={MANUAL}>✏️ 手動輸入…</option>
-      </select>
-      {showManual && textInput}
+          </button>
+        );
+      })}
     </div>
   );
 };
 
-/** 多選用：「＋ 從清單加入…」下拉，選了就加進清單並回到預設 */
-const AddSelect: React.FC<{
-  id?: string;
-  options: Opt[];
+/**
+ * 快選欄位：快選名單（最多 15 格）＋「輸入＋加入」列。
+ * - 點快選直接選中（再點一次取消）；若已選項目不在目前展開的快選裡，顯示已選標籤方便取消。
+ * - 輸入新值按「＋ 加入」（或按 Enter／離開欄位）就套用，若還沒在常用儲存會詢問要不要存起來。
+ * - ask：先詢問是否要用常用名單選填，點「開啟快選」立刻展開快選單（車長、駕駛、集合點、前往地點）。
+ */
+const QuickField: React.FC<{
+  id: string;
+  value: string;
+  onChange: (v: string) => void;
+  chips: Opt[];
+  allValues: string[];
+  isKnown: (v: string) => boolean;
+  onSave?: (v: string) => void;
+  saveWhat: string;
+  ask?: boolean;
+  askQuestion?: string;
   exclude?: string[];
-  onAdd: (v: string) => void;
-  label?: string;
-}> = ({ id, options, exclude = [], onAdd, label = '＋ 從常用清單加入…' }) => {
-  const ex = new Set(exclude);
-  const seen = new Set<string>();
-  const opts = options.filter((o) => {
-    if (!o.value || seen.has(o.value) || ex.has(o.value)) return false;
-    seen.add(o.value);
-    return true;
-  });
-  if (opts.length === 0) return null;
+  placeholder?: string;
+  invalid?: boolean;
+  describedBy?: string;
+  emptyHint?: string;
+  mono?: boolean;
+}> = ({
+  id,
+  value,
+  onChange,
+  chips,
+  allValues,
+  isKnown,
+  onSave,
+  saveWhat,
+  ask = false,
+  askQuestion,
+  exclude = [],
+  placeholder,
+  invalid,
+  describedBy,
+  emptyHint,
+  mono,
+}) => {
+  const [open, setOpen] = useState(!ask);
+  const [typing, setTyping] = useState(false);
+  const [pending, setPending] = useState('');
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const v = value.trim();
+  const ex = new Set(exclude.map((x) => x.trim()).filter(Boolean));
+  const visibleChips = chips.filter((o) => o.value && !ex.has(o.value));
+  const inOpenChips = open && visibleChips.some((o) => o.value === v);
+  const showSelectedPill = !typing && v !== '' && !inOpenChips;
+  const showPrompt = Boolean(onSave && pending && pending === v && !isKnown(v));
+
+  const commit = () => {
+    const clean = value.trim();
+    if (clean !== value) onChange(clean);
+    setTyping(false);
+    if (clean && onSave && !isKnown(clean) && !skipped.includes(clean)) {
+      setPending(clean);
+    }
+  };
+
   return (
-    <select
-      id={id}
-      value=""
-      aria-label={label}
-      onChange={(e) => {
-        if (e.target.value) onAdd(e.target.value);
-      }}
-      className={`${inputCls} border-sky-300 bg-sky-50 font-semibold text-sky-950`}
-    >
-      <option value="">{label}</option>
-      {opts.map((o) => (
-        <option key={o.value} value={o.value}>
-          {o.label || o.value}
-        </option>
-      ))}
-    </select>
+    <div className="space-y-2">
+      {ask && visibleChips.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-sky-50 px-3 py-1.5 ring-1 ring-sky-200">
+          <span className="text-xs font-bold text-sky-950">
+            {askQuestion || `要用常用${saveWhat === '地點' ? '地點' : '名單'}選填嗎？`}
+          </span>
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((o) => !o)}
+            className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-sky-700 px-3 text-xs font-extrabold text-white hover:bg-sky-800"
+          >
+            {open ? '收起快選' : '開啟快選'}
+          </button>
+        </div>
+      )}
+
+      {open && visibleChips.length > 0 && (
+        <QuickChips
+          label={`${saveWhat}快選`}
+          options={visibleChips}
+          selected={v ? [v] : []}
+          onPick={(x) => {
+            onChange(x === v ? '' : x);
+            setTyping(false);
+            setPending('');
+          }}
+        />
+      )}
+
+      {showSelectedPill && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-emerald-50 py-1 pl-3 pr-1 text-sm font-bold text-emerald-950 ring-1 ring-emerald-300">
+            ✓ {v}
+            <button
+              type="button"
+              onClick={() => {
+                onChange('');
+                setPending('');
+              }}
+              aria-label={`清除 ${v}`}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-emerald-800 hover:bg-emerald-100"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </span>
+        </div>
+      )}
+
+      <div className="flex gap-2">
+        <input
+          id={id}
+          type="text"
+          value={typing ? value : ''}
+          onChange={(e) => {
+            setTyping(true);
+            onChange(e.target.value);
+          }}
+          onBlur={() => {
+            if (typing) commit();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !isImeComposing(e)) {
+              e.preventDefault();
+              commit();
+            }
+          }}
+          list={allValues.length ? `${id}-dl` : undefined}
+          autoComplete="off"
+          enterKeyHint="done"
+          aria-invalid={invalid || undefined}
+          aria-describedby={describedBy}
+          placeholder={v && !typing ? `目前：${v}（要改可直接輸入或點快選）` : placeholder}
+          className={`${inputCls} ${mono ? 'font-mono' : ''}`}
+        />
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            if (typing && v) e.preventDefault();
+          }}
+          onClick={() => {
+            if (typing && v) commit();
+            else if (!v) document.getElementById(id)?.focus();
+          }}
+          className={addBtnCls}
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          加入
+        </button>
+      </div>
+
+      {allValues.length > 0 && (
+        <datalist id={`${id}-dl`}>
+          {allValues.map((x) => (
+            <option key={x} value={x} />
+          ))}
+        </datalist>
+      )}
+      {visibleChips.length === 0 && emptyHint && <p className="text-xs text-slate-500">{emptyHint}</p>}
+      {showPrompt && onSave && (
+        <SavePrompt
+          text={`「${v}」還沒在常用儲存，要存到常用${saveWhat}嗎？`}
+          onSave={() => {
+            onSave(v);
+            setPending('');
+          }}
+          onSkip={() => {
+            setSkipped((s) => [...s, v]);
+            setPending('');
+          }}
+        />
+      )}
+    </div>
   );
 };
 
@@ -355,21 +480,28 @@ const TagList: React.FC<{
   );
 };
 
+
+/** 多人欄位（與會人員）：打字加入，或點快選加入；新名字會問要不要存到常用 */
 const TagInput: React.FC<{
   id: string;
   values: string[];
   onChange: (next: string[]) => void;
   placeholder: string;
-  listId?: string;
-  suggestions?: string[];
-}> = ({ id, values, onChange, placeholder, listId, suggestions = [] }) => {
+  chips: Opt[];
+  isKnown: (v: string) => boolean;
+  onSaveNew?: (names: string[]) => void;
+}> = ({ id, values, onChange, placeholder, chips, isKnown, onSaveNew }) => {
   const [text, setText] = useState('');
+  const [pending, setPending] = useState<string[]>([]);
   const add = (raw = text) => {
     const parts = splitMulti(raw);
     if (parts.length === 0) return;
     onChange(Array.from(new Set([...values, ...parts])));
     setText('');
+    const unknown = parts.filter((p) => !isKnown(p));
+    if (unknown.length && onSaveNew) setPending(unknown);
   };
+  const stillPending = pending.filter((p) => values.includes(p) && !isKnown(p));
   return (
     <div className="space-y-2">
       <div className="flex gap-2">
@@ -386,7 +518,6 @@ const TagInput: React.FC<{
             }
           }}
           enterKeyHint="done"
-          list={listId}
           autoComplete="off"
           placeholder={placeholder}
           className={inputCls}
@@ -396,13 +527,23 @@ const TagInput: React.FC<{
           加入
         </button>
       </div>
-      <AddSelect
-        id={`${id}-pick`}
-        options={suggestions.map((v) => ({ value: v }))}
-        exclude={values}
-        onAdd={(v) => onChange(Array.from(new Set([...values, v])))}
+      <QuickChips
+        label="與會人員快選"
+        options={chips}
+        selected={values}
+        onPick={(v) => onChange(values.includes(v) ? values.filter((x) => x !== v) : [...values, v])}
       />
       <TagList values={values} onRemove={(i) => onChange(values.filter((_, idx) => idx !== i))} />
+      {stillPending.length > 0 && onSaveNew && (
+        <SavePrompt
+          text={`「${stillPending.join('、')}」還沒在常用儲存，要存到常用人員嗎？`}
+          onSave={() => {
+            onSaveNew(stillPending);
+            setPending([]);
+          }}
+          onSkip={() => setPending([])}
+        />
+      )}
     </div>
   );
 };
@@ -416,7 +557,7 @@ export interface UnifiedEditorFormProps {
   onSubmit: (finalItem: ScheduleItem) => Promise<void> | void;
   onCancel?: () => void;
   inModal?: boolean;
-  /** 「＋常用」：前往常用儲存（由父層保存草稿並切換頁面） */
+  /** 「⭐ 選常用行程」：前往常用儲存（由父層保存草稿並切換頁面） */
   onOpenFavorites?: () => void;
 }
 
@@ -432,10 +573,24 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 }) => {
   const uid = useId();
   const [dict, setDict] = useState<PersonalDictionary>(() => getPersonalDictionary());
-  const [camp, setCamp] = useState('');
+  // 地點：大地方（地區／營區）＋小地方（某某處）
+  const [area, setArea] = useState('');
   const [spot, setSpot] = useState('');
+  const [spotManual, setSpotManual] = useState(false);
+  const [locErr, setLocErr] = useState('');
+  const [locPending, setLocPending] = useState('');
+  // 攜帶物品：下拉＋數量
+  const [carrySel, setCarrySel] = useState('');
+  const [carryName, setCarryName] = useState('');
+  const [carryQty, setCarryQty] = useState('');
+  const [carryErr, setCarryErr] = useState('');
+  const [carryPending, setCarryPending] = useState<{ name: string; qty: string } | null>(null);
+  // 派車：選「＋新車」的車輛、略過存檔的車號
+  const [manualVeh, setManualVeh] = useState<string[]>([]);
+  const [vehSkip, setVehSkip] = useState<string[]>([]);
+
   const [showPreview, setShowPreview] = useState(true);
-  const [autoLearn, setAutoLearn] = useState(true);
+  const [saveAsTemplate, setSaveAsTemplate] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [flash, setFlash] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -466,23 +621,49 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     window.setTimeout(() => setFlash(''), 2400);
   };
 
+  // ── 常用儲存衍生清單 ──
+  const peopleNames = dict.people.map((p) => p.rankName);
+  const isKnownPerson = (n: string) => peopleNames.includes(n.trim());
+  const toOpts = (list: string[]): Opt[] => list.map((x) => ({ value: x }));
+  const hostChips = toOpts(quickList(dict, 'host', peopleNames));
+  const convChips = toOpts(quickList(dict, 'convenor', peopleNames));
+  const crewChips = toOpts(quickList(dict, 'crew', peopleNames));
+  const attChips = toOpts(quickList(dict, 'attendee', peopleNames));
+  const areas = getAreas(dict);
+  const areaChips = toOpts(quickList(dict, 'area', areas));
+  const spots = getSpots(area, dict);
+  const allPlaces = getAllPlaces(dict);
+  const locDirectory = Array.from(new Set([...value.locations, ...allPlaces]));
+  const locChips = toOpts(quickList(dict, 'loc', locDirectory));
+  const isKnownLoc = (l: string) => isKnownPlace(l, dict) || value.locations.includes(l.trim());
+  const carryCatalog = getCarryCatalog(dict);
+  const units = getUnitOptions(dict);
+  const savePerson = (name: string, key: QuickKey, extra: { unit?: string; phone?: string } = {}) => {
+    importPeople([{ rankName: name, ...extra }]);
+    touchQuick(key, [name]);
+    showFlash(`已存到常用人員：${name}`);
+  };
+  const savePlace = (text: string) => {
+    const parsed = splitPlace(text);
+    importPlaces([parsed]);
+    touchQuick('area', [parsed.area]);
+    touchQuick('loc', [text]);
+    showFlash(`已存到常用地點：${text}`);
+  };
+
   // ── 地點 ──
-  const campOptions = dict.camps || [];
-  const unitOptions = dict.units || [];
-  const campRe = buildCampPrefixRe(campOptions);
-  const addLocation = (raw: string, forceCamp?: string | null) => {
-    const clean = raw.trim();
-    if (!clean) return;
-    const prefix = forceCamp === null ? '' : (forceCamp ?? camp);
-    const m = campRe ? clean.match(campRe) : null;
-    const canonical = m
-      ? `${m[1]}－${clean.slice(m[0].length).trim()}`
-      : prefix
-        ? `${prefix}－${clean}`
-        : clean;
-    if (value.locations.includes(canonical)) return;
-    patch({ locations: [...value.locations, canonical] });
+  const addPlace = () => {
+    const a = area.trim();
+    if (!a) {
+      setLocErr('請先點選或輸入地區／營區');
+      return;
+    }
+    const full = placeText(a, spot);
+    if (!value.locations.includes(full)) patch({ locations: [...value.locations, full] });
     setSpot('');
+    setSpotManual(false);
+    setLocErr('');
+    setLocPending(isKnownPlace(full, dict) ? '' : full);
   };
 
   // ── 承辦人 ──
@@ -493,50 +674,68 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     const hit = dict.people.find((x) => x.rankName === name.trim());
     setConvenor({
       rankName: name,
-      ...(hit ? { unit: hit.unit || value.convenor?.unit, phone: value.convenor?.phone || hit.phone } : {}),
+      ...(hit ? { unit: hit.unit || undefined, phone: hit.phone || undefined } : {}),
     });
+  };
+
+  // ── 攜帶物品 ──
+  const carryManual = carrySel === MANUAL || carryCatalog.length === 0;
+  const addCarry = () => {
+    const name = (carryManual ? carryName : carrySel).trim();
+    const qty = carryQty.trim();
+    if (!name) {
+      setCarryErr('請選或輸入物品');
+      return;
+    }
+    if (!qty) {
+      setCarryErr('請填數量');
+      return;
+    }
+    const list = (value.carryItems || []).filter((c) => (splitCarry(c)?.name ?? c.trim()) !== name);
+    patch({ carryItems: [...list, formatCarry(name, qty)] });
+    setCarryErr('');
+    setCarrySel('');
+    setCarryName('');
+    setCarryQty('');
+    setCarryPending(carryCatalog.some((c) => c.name === name && c.qty) ? null : { name, qty });
   };
 
   // ── 車輛 ──
   const setVehicleList = (list: VehicleEntry[]) => onChange(withVehicles(value, list));
   const updateVehicle = (idx: number, p: Partial<VehicleEntry>) => {
-    const list = vehicles.map((v, i) => (i === idx ? { ...v, ...p } : v));
-    setVehicleList(list);
+    setVehicleList(vehicles.map((v, i) => (i === idx ? { ...v, ...p } : v)));
   };
-  const onPlateChange = (idx: number, plate: string) => {
-    const hit = dict.vehicles.find((x) => x.plate.toUpperCase() === plate.trim().toUpperCase());
+  const dictVehicle = (plate: string) =>
+    plate.trim() ? dict.vehicles.find((x) => x.plate.toUpperCase() === normalizePlate(plate)) : undefined;
+  const pickPlate = (idx: number, plate: string) => {
     const cur = vehicles[idx];
+    if (plate === MANUAL) {
+      setManualVeh((m) => [...m, cur.id]);
+      updateVehicle(idx, { plate: '', vehicleType: '', custodianUnit: '', operatingUnit: '' });
+      return;
+    }
+    setManualVeh((m) => m.filter((x) => x !== cur.id));
+    const hit = dictVehicle(plate);
+    const type = hit?.vehicleType || hit?.purpose || '';
     updateVehicle(
       idx,
       hit
         ? {
-            plate,
-            icon: cur?.vehicleType ? vehicleIconForType(cur.vehicleType) : hit.icon,
-            purpose: hit.purpose || '',
-            custodianUnit: hit.custodianUnit || cur?.custodianUnit || '',
-            operatingUnit: hit.custodianUnit || cur?.operatingUnit || '',
-            note: hit.note,
+            plate: hit.plate,
+            vehicleType: type,
+            icon: vehicleIconFor(type),
+            custodianUnit: hit.custodianUnit || '',
+            operatingUnit: hit.custodianUnit || '',
           }
-        : { plate }
+        : { plate: '', vehicleType: '', custodianUnit: '', operatingUnit: '' }
     );
   };
-  const addDictVehicle = (plate: string, turnOnNeed = false) => {
-    const hit = dict.vehicles.find((x) => x.plate === plate);
-    if (!hit || vehicles.some((v) => v.plate.toUpperCase() === plate.toUpperCase())) {
-      if (turnOnNeed && !value.needVehicle) patch({ needVehicle: true });
-      return;
-    }
-    const emptyIdx = vehicles.findIndex((v) => !v.plate.trim());
-    const entry = blankVehicle({
-      plate: hit.plate,
-      icon: hit.icon,
-      purpose: hit.purpose || '',
-      custodianUnit: hit.custodianUnit,
-      operatingUnit: hit.custodianUnit,
-      note: hit.note,
-    });
-    const list = emptyIdx >= 0 ? vehicles.map((v, i) => (i === emptyIdx ? { ...entry, id: v.id } : v)) : [...vehicles, entry];
-    onChange({ ...withVehicles(value, list), needVehicle: turnOnNeed ? true : value.needVehicle });
+  const addVehicleRow = () => {
+    const last = vehicles[vehicles.length - 1];
+    setVehicleList([
+      ...vehicles,
+      blankVehicle({ assemblyPoint: last?.assemblyPoint, destination: last?.destination }),
+    ]);
   };
 
   // ── 常用行程套用 ──
@@ -569,29 +768,16 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
         if (t) applyTemplate(t);
         break;
       }
-      case 'person': {
-        const hit = dict.people.find((x) => x.rankName === pick.name);
-        if (pick.role === 'convenor') {
-          setConvenor({ rankName: pick.name, unit: hit?.unit, phone: hit?.phone });
-        } else if (pick.role === 'host') {
-          patch({ host: { ...value.host, rankName: pick.name } });
-        } else {
-          patch({ attendees: Array.from(new Set([...(value.attendees || []), pick.name])) });
-        }
-        showFlash(`已帶入「${pick.name}」`);
-        break;
-      }
-      case 'vehicle':
-        addDictVehicle(pick.plate, true);
-        showFlash(`已帶入車號「${pick.plate}」`);
+      case 'person':
+        if (pick.role === 'convenor') onConvenorName(pick.name);
+        else if (pick.role === 'host') patch({ host: { ...value.host, rankName: pick.name } });
+        else patch({ attendees: Array.from(new Set([...(value.attendees || []), pick.name])) });
         break;
       case 'location':
-        addLocation(pick.value, null);
-        showFlash(`已帶入地點「${pick.value}」`);
+        if (!value.locations.includes(pick.value)) patch({ locations: [...value.locations, pick.value] });
         break;
       case 'carry':
         patch({ carryItems: Array.from(new Set([...(value.carryItems || []), pick.value])) });
-        showFlash(`已帶入「${pick.value}」`);
         break;
       default:
         break;
@@ -605,24 +791,16 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const learnToDict = (f: ScheduleItem) => {
-    for (const loc of f.locations) addStringItemToDict('locations', loc);
-    if (f.convenor?.rankName) {
-      upsertPersonInDict({
-        rankName: f.convenor.rankName,
-        ...(f.convenor.unit ? { unit: f.convenor.unit } : {}),
-        ...(f.convenor.phone ? { phone: f.convenor.phone } : {}),
-      });
-    }
-    for (const v of getVehicles(f)) {
-      if (!dict.vehicles.some((d) => d.plate.toUpperCase() === v.plate.toUpperCase())) {
-        upsertVehicleInDict({ plate: v.plate, icon: v.icon, purpose: v.purpose || '', custodianUnit: v.custodianUnit });
-      }
-      for (const name of [v.commander, v.driver]) {
-        if (name && !dict.people.some((p) => p.rankName === name)) upsertPersonInDict({ rankName: name });
-      }
-    }
-    for (const c of f.carryItems || []) addStringItemToDict('materialsAndRules', c);
+  /** 存檔後記錄最近用過的快選（每欄最多 15 個，超過移除最舊） */
+  const rememberQuick = (f: ScheduleItem) => {
+    const vs = getVehicles(f);
+    touchQuick('host', [f.host?.rankName || '']);
+    touchQuick('convenor', [f.convenor?.rankName || '']);
+    touchQuick('attendee', f.attendees || []);
+    touchQuick('crew', vs.flatMap((v) => [v.commander, v.driver]));
+    touchQuick('area', f.locations.map((l) => splitPlace(l).area));
+    touchQuick('loc', vs.flatMap((v) => [v.assemblyPoint || '', v.destination || '']));
+    touchQuick('carry', (f.carryItems || []).map((c) => splitCarry(c)?.name ?? c));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -632,7 +810,17 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     if (!value.isTBD && !/^\d{4}$/.test(value.startTime)) errs.push('請填寫開始時間（或勾選「時間待定」）');
     if (!value.isTBD && /^\d{4}$/.test(value.startTime) && /^\d{4}$/.test(value.endTime) && !spanMinutes(value.startTime, value.endTime))
       errs.push('結束時間要晚於開始時間');
-    if (value.needVehicle && vehicles.some(hasDupCrew)) errs.push('車長與駕駛不能是同一人');
+    if (value.needVehicle) {
+      if (vehicles.length === 0) errs.push('派車：請選擇車號');
+      vehicles.forEach((v, i) => {
+        const n = `第 ${i + 1} 台車`;
+        if (!v.plate.trim()) errs.push(`${n}：請選擇車號`);
+        if (!v.custodianUnit.trim()) errs.push(`${n}：請填管理單位`);
+        if (!(v.assemblyPoint || '').trim()) errs.push(`${n}：請填 🚩集合點`);
+        if (!(v.destination || '').trim()) errs.push(`${n}：請填 ➡️ 前往地點`);
+        if (hasDupCrew(v)) errs.push(`${n}：車長與駕駛不能是同一人`);
+      });
+    }
     setErrors(errs);
     if (errs.length) {
       document.getElementById(`${uid}-errors`)?.focus();
@@ -642,41 +830,17 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     setSubmitting(true);
     try {
       await onSubmit(f);
-      if (autoLearn) learnToDict(f);
+      rememberQuick(f);
+      if (saveAsTemplate) upsertSavedItem(buildSavedTemplate(f));
     } finally {
       setSubmitting(false);
     }
   };
 
-  // 只用「常用儲存」裡自己存的資料做輸入提示（不放內建快選）
-  const people = dict.people.map((p) => p.rankName);
   const locLabels = getSmartLocationLabels(value.locations);
-  const campSpots = Array.from(
-    new Set(
-      dict.locations
-        .map((l) => {
-          const m = campRe ? l.match(campRe) : null;
-          if (m) return m[1] === camp ? l.slice(m[0].length).trim() : '';
-          return camp === '' ? l : '';
-        })
-        .filter(Boolean)
-    )
-  );
-  const carrySuggestions = getCarryOptions(dict);
-  // 派車「集合點／前往」：這筆已填地點＋常用地點都可選，也可手動輸入
-  const allLocSuggestions = Array.from(new Set([...value.locations, ...dict.locations]));
-  const locOpts = allLocSuggestions.map((l) => ({ value: l }));
-  const peopleOpts = dict.people.map((p) => ({ value: p.rankName, label: p.unit ? `${p.rankName}（${p.unit}）` : p.rankName }));
-  const plateOpts = dict.vehicles.map((d) => ({
-    value: d.plate,
-    label: `${d.plate}${d.custodianUnit ? `（${d.custodianUnit}）` : ''}`,
-  }));
-  const typeOpts = (dict.vehicleTypes || []).map((t) => ({ value: t }));
-  const mainLocOpts = dict.locations
-    .filter((l) => !camp || l.startsWith(`${camp}－`))
-    .map((l) => ({ value: l }));
   const timeOrderBad =
     !value.isTBD && /^\d{4}$/.test(value.startTime) && /^\d{4}$/.test(value.endTime) && !spanMinutes(value.startTime, value.endTime);
+  const convPhone = value.convenor?.phone?.trim() || '';
 
   return (
     <form
@@ -690,19 +854,14 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       }}
       className="space-y-3"
     >
-      <datalist id={`${uid}-people`}>
-        {people.map((p) => (
-          <option key={p} value={p} />
+      <datalist id={`${uid}-units`}>
+        {units.map((u) => (
+          <option key={u} value={u} />
         ))}
       </datalist>
-      <datalist id={`${uid}-spots`}>
-        {campSpots.map((sp) => (
-          <option key={sp} value={sp} />
-        ))}
-      </datalist>
-      <datalist id={`${uid}-carry`}>
-        {carrySuggestions.map((c) => (
-          <option key={c} value={c} />
+      <datalist id={`${uid}-areas`}>
+        {areas.map((a) => (
+          <option key={a} value={a} />
         ))}
       </datalist>
 
@@ -755,13 +914,19 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
         {onOpenFavorites && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2 ring-1 ring-amber-200">
-            <p className="text-xs font-semibold text-amber-900">要套用常用行程，或新增下拉選單的人員、車輛、地點、物品？</p>
+            <p className="text-sm font-bold text-amber-950">
+              要用存好的行程嗎？
+              {(dict.savedItems || []).length > 0 && (
+                <span className="ml-1 text-xs font-semibold text-amber-800">（已存 {(dict.savedItems || []).length} 筆）</span>
+              )}
+            </p>
             <button
               type="button"
               onClick={onOpenFavorites}
               className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border-2 border-amber-400 bg-white px-4 text-sm font-extrabold text-amber-900 hover:bg-amber-100"
             >
-              <Star className="h-4 w-4" aria-hidden="true" />＋常用
+              <Star className="h-4 w-4" aria-hidden="true" />
+              選常用行程
             </button>
           </div>
         )}
@@ -771,7 +936,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       <FieldCard num={1} label="時間（起訖）">
         <div className="grid grid-cols-2 gap-2 sm:max-w-md">
           <div>
-            <label htmlFor={`${uid}-start`} className="mb-1 block text-xs font-bold text-slate-600">
+            <label htmlFor={`${uid}-start`} className={subLabelCls}>
               開始 <span className="text-red-600">*</span>
             </label>
             <input
@@ -785,7 +950,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             />
           </div>
           <div>
-            <label htmlFor={`${uid}-end`} className="mb-1 block text-xs font-bold text-slate-600">
+            <label htmlFor={`${uid}-end`} className={subLabelCls}>
               結束（選填）
             </label>
             <input
@@ -817,77 +982,130 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
         </label>
       </FieldCard>
 
-      {/* 2 地點 */}
-      <FieldCard
-        num={2}
-        label="地點"
-        hint={
-          campOptions.length > 0
-            ? '可先選營區，再填營區內的精準位置；不選營區就直接自填完整地點。'
-            : '直接填完整地點。營區下拉選項請到「常用儲存 → 下拉選項」設定。'
-        }
-      >
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[10rem_1fr_auto]">
-          <div>
-            <label htmlFor={`${uid}-camp`} className="visually-hidden">
-              營區
-            </label>
-            <select
-              id={`${uid}-camp`}
-              value={camp}
-              onChange={(e) => setCamp(e.target.value)}
-              className={`${inputCls} font-bold`}
-            >
-              <option value="">（不選營區）</option>
-              {campOptions.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label htmlFor={`${uid}-spot`} className="visually-hidden">
-              精準位置
-            </label>
-            <input
-              id={`${uid}-spot`}
-              type="text"
-              value={spot}
-              onChange={(e) => setSpot(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !isImeComposing(e)) {
-                  e.preventDefault();
-                  addLocation(spot);
-                }
-              }}
-              enterKeyHint="done"
-              list={`${uid}-spots`}
-              autoComplete="off"
-              placeholder={camp ? '例：甲棟前集合場' : '例：某某車站前站'}
-              className={inputCls}
-            />
-          </div>
-          <button type="button" onClick={() => addLocation(spot)} className={addBtnCls}>
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            加入
-          </button>
+      {/* 2 地點：大地方快選＋小地方下拉 */}
+      <FieldCard num={2} label="地點" hint="先點地區／營區（大地方），再選某某處（小地方），按「加入地點」。">
+        <div>
+          <label htmlFor={`${uid}-area`} className={subLabelCls}>
+            地區／營區
+          </label>
+          <input
+            id={`${uid}-area`}
+            type="text"
+            value={area}
+            onChange={(e) => {
+              setArea(e.target.value);
+              setSpot('');
+              setSpotManual(false);
+              setLocErr('');
+            }}
+            list={`${uid}-areas`}
+            autoComplete="off"
+            enterKeyHint="done"
+            placeholder="點下方快選，或輸入新的地區／營區"
+            aria-invalid={Boolean(locErr) || undefined}
+            aria-describedby={locErr ? `${uid}-loc-err` : undefined}
+            className={inputCls}
+          />
         </div>
-
-        <AddSelect
-          id={`${uid}-loc-pick`}
-          label={camp ? `＋ 從「${camp}」常用地點加入…` : '＋ 從常用地點加入…'}
-          options={mainLocOpts}
-          exclude={value.locations}
-          onAdd={(l) => addLocation(l, null)}
+        <QuickChips
+          label="地區／營區快選"
+          options={areaChips}
+          selected={area ? [area.trim()] : []}
+          onPick={(a) => {
+            setArea(a === area.trim() ? '' : a);
+            setSpot('');
+            setSpotManual(false);
+            setLocErr('');
+          }}
         />
+        {areaChips.length === 0 && (
+          <p className="text-xs text-slate-500">常用儲存還沒有地點，可到「常用儲存 → 📍 地點」整段貼上。</p>
+        )}
+        {area.trim() !== '' && (
+          <div>
+            <label htmlFor={`${uid}-spot`} className={subLabelCls}>
+              {area.trim()} 的某某處（選填）
+            </label>
+            {spots.length > 0 && !spotManual ? (
+              <select
+                id={`${uid}-spot`}
+                value={spot}
+                onChange={(e) => {
+                  if (e.target.value === MANUAL) {
+                    setSpotManual(true);
+                    setSpot('');
+                  } else setSpot(e.target.value);
+                }}
+                className={inputCls}
+              >
+                <option value="">（只寫 {area.trim()}）</option>
+                {spots.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+                <option value={MANUAL}>＋ 新增位置…</option>
+              </select>
+            ) : (
+              <div className="space-y-1">
+                <input
+                  id={`${uid}-spot`}
+                  type="text"
+                  value={spot}
+                  onChange={(e) => setSpot(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !isImeComposing(e)) {
+                      e.preventDefault();
+                      addPlace();
+                    }
+                  }}
+                  autoFocus={spotManual}
+                  autoComplete="off"
+                  enterKeyHint="done"
+                  placeholder="例：中山室、甲棟前集合場"
+                  className={inputCls}
+                />
+                {spots.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSpotManual(false);
+                      setSpot('');
+                    }}
+                    className="min-h-[40px] text-sm font-bold text-sky-800 underline"
+                  >
+                    改用下拉選單
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        <button type="button" onClick={addPlace} className={addBtnCls}>
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          加入地點{area.trim() ? `：${placeText(area, spot)}` : ''}
+        </button>
+        {locErr && (
+          <p id={`${uid}-loc-err`} role="alert" className="text-sm font-bold text-red-700">
+            ⚠️ {locErr}
+          </p>
+        )}
+        {locPending && value.locations.includes(locPending) && !isKnownPlace(locPending, dict) && (
+          <SavePrompt
+            text={`「${locPending}」還沒在常用儲存，要存到常用地點嗎？`}
+            onSave={() => {
+              savePlace(locPending);
+              setLocPending('');
+            }}
+            onSkip={() => setLocPending('')}
+          />
+        )}
         <TagList
           values={value.locations}
           labels={locLabels}
           ordered={value.routeMode === 'route'}
           onRemove={(i) => patch({ locations: value.locations.filter((_, idx) => idx !== i) })}
         />
-
         {value.locations.length >= 2 && (
           <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-bold text-slate-700">
             <input
@@ -899,58 +1117,67 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             這是行車路線（依序 ➡️ 由起點到終點）
           </label>
         )}
-
       </FieldCard>
 
       {/* 3 主持長官 */}
       <FieldCard num={3} label="主持長官" htmlFor={`${uid}-host`}>
-        <DictSelect
+        <QuickField
           id={`${uid}-host`}
           value={value.host?.rankName || ''}
-          options={peopleOpts}
           onChange={(n) => patch({ host: { ...value.host, rankName: n } })}
-          placeholder="例：營長（沒有可留空）"
-          listName="常用儲存 → 人員"
+          chips={hostChips}
+          allValues={peopleNames}
+          isKnown={isKnownPerson}
+          onSave={(n) => savePerson(n, 'host')}
+          saveWhat="人員"
+          placeholder="不在名單？輸入後按「加入」（沒有可留空）"
+          emptyHint="常用儲存還沒有人員，可到「常用儲存 → 👤 人員」整段貼上名單。"
         />
       </FieldCard>
 
-      {/* 4 承辦人 */}
-      <FieldCard num={4} label="承辦人">
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_9rem_11rem]">
+      {/* 4 承辦人（聯絡人） */}
+      <FieldCard num={4} label="承辦人（聯絡人）">
+        <div>
+          <label htmlFor={`${uid}-conv`} className={subLabelCls}>
+            級職姓名
+          </label>
+          <QuickField
+            id={`${uid}-conv`}
+            value={value.convenor?.rankName || ''}
+            onChange={onConvenorName}
+            chips={convChips}
+            allValues={peopleNames}
+            isKnown={isKnownPerson}
+            onSave={(n) =>
+              savePerson(n, 'convenor', {
+                ...(value.convenor?.unit ? { unit: value.convenor.unit } : {}),
+                ...(convPhone ? { phone: convPhone } : {}),
+              })
+            }
+            saveWhat="人員"
+            placeholder="不在名單？輸入後按「加入」"
+            emptyHint="常用儲存還沒有人員，可到「常用儲存 → 👤 人員」整段貼上名單。"
+          />
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <div>
-            <label htmlFor={`${uid}-conv`} className="mb-1 block text-xs font-bold text-slate-600">
-              級職姓名
+            <label htmlFor={`${uid}-conv-unit`} className={subLabelCls}>
+              單位（選填）
             </label>
-            <DictSelect
-              id={`${uid}-conv`}
-              value={value.convenor?.rankName || ''}
-              options={peopleOpts}
-              onChange={onConvenorName}
-              placeholder="例：中尉王小明"
-              listName="常用儲存 → 人員"
+            <input
+              id={`${uid}-conv-unit`}
+              type="text"
+              list={`${uid}-units`}
+              autoComplete="off"
+              value={value.convenor?.unit || ''}
+              onChange={(e) => setConvenor({ unit: e.target.value || undefined })}
+              placeholder="選了常用人員會自動帶入"
+              className={inputCls}
             />
           </div>
           <div>
-            <label htmlFor={`${uid}-conv-unit`} className="mb-1 block text-xs font-bold text-slate-600">
-              單位
-            </label>
-            <select
-              id={`${uid}-conv-unit`}
-              value={value.convenor?.unit || ''}
-              onChange={(e) => setConvenor({ unit: e.target.value || undefined })}
-              className={inputCls}
-            >
-              <option value="">（不填）</option>
-              {withCurrent(unitOptions, value.convenor?.unit).map((u) => (
-                <option key={u} value={u}>
-                  {u}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label htmlFor={`${uid}-conv-phone`} className="mb-1 block text-xs font-bold text-slate-600">
-              電話（選填）
+            <label htmlFor={`${uid}-conv-phone`} className={subLabelCls}>
+              聯絡電話（選填）
             </label>
             <input
               id={`${uid}-conv-phone`}
@@ -959,34 +1186,133 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
               autoComplete="off"
               value={value.convenor?.phone || ''}
               onChange={(e) => setConvenor({ phone: e.target.value || undefined })}
-              placeholder="0912-345-678"
+              placeholder="選了常用人員會自動帶入"
               className={`${inputCls} font-mono`}
             />
           </div>
         </div>
+        {convPhone && (
+          <a
+            href={`tel:${convPhone.replace(/[^\d+#]/g, '')}`}
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-sky-50 px-3 text-sm font-bold text-sky-900 ring-1 ring-sky-200"
+          >
+            <Phone className="h-4 w-4" aria-hidden="true" />
+            撥打 {value.convenor?.rankName || '承辦人'}：{convPhone}
+          </a>
+        )}
       </FieldCard>
 
       {/* 5 與會人員 */}
-      <FieldCard num={5} label="與會人員" htmlFor={`${uid}-att`} hint="可一次輸入多位，用「、」分隔。">
+      <FieldCard num={5} label="與會人員" htmlFor={`${uid}-att`} hint="點快選加入，或輸入後按加入（多位用「、」分隔）。">
         <TagInput
           id={`${uid}-att`}
           values={value.attendees || []}
           onChange={(next) => patch({ attendees: next })}
           placeholder="例：各單位主管、上士李大華"
-          listId={`${uid}-people`}
-          suggestions={people}
+          chips={attChips}
+          isKnown={isKnownPerson}
+          onSaveNew={(names) => {
+            importPeople(names.map((n) => ({ rankName: n })));
+            touchQuick('attendee', names);
+            showFlash(`已存到常用人員：${names.join('、')}`);
+          }}
         />
       </FieldCard>
 
-      {/* 6 攜帶物品 */}
-      <FieldCard num={6} label="攜帶物品" htmlFor={`${uid}-carry`} hint="可一次輸入多項，用「、」分隔。">
-        <TagInput
-          id={`${uid}-carry`}
+      {/* 6 攜帶物品：下拉＋數量 */}
+      <FieldCard num={6} label="攜帶物品" hint="選物品、填數量，按加入；同一品項再加一次會更新數量。">
+        <div className="grid grid-cols-[1fr_6.5rem] gap-2 sm:grid-cols-[1fr_8rem_auto]">
+          <div>
+            <label htmlFor={`${uid}-carry`} className={subLabelCls}>
+              物品
+            </label>
+            {carryCatalog.length > 0 && (
+              <select
+                id={`${uid}-carry`}
+                value={carrySel}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setCarrySel(v);
+                  setCarryErr('');
+                  if (v !== MANUAL) setCarryQty(carryCatalog.find((c) => c.name === v)?.qty || '');
+                }}
+                className={inputCls}
+              >
+                <option value="">（選物品）</option>
+                {carryCatalog.map((c) => (
+                  <option key={c.name} value={c.name}>
+                    {c.name}
+                    {c.qty ? `（常用 ${c.qty}）` : ''}
+                  </option>
+                ))}
+                <option value={MANUAL}>＋ 新增物品…</option>
+              </select>
+            )}
+            {carryManual && (
+              <input
+                id={carryCatalog.length > 0 ? `${uid}-carry-new` : `${uid}-carry`}
+                type="text"
+                value={carryName}
+                onChange={(e) => setCarryName(e.target.value)}
+                autoFocus={carrySel === MANUAL}
+                autoComplete="off"
+                aria-label={carryCatalog.length > 0 ? '新物品名稱' : undefined}
+                placeholder="例：筆記本"
+                className={`${inputCls} ${carryCatalog.length > 0 ? 'mt-1.5' : ''}`}
+              />
+            )}
+          </div>
+          <div>
+            <label htmlFor={`${uid}-carry-qty`} className={subLabelCls}>
+              數量 <span className="text-red-600">*</span>
+            </label>
+            <input
+              id={`${uid}-carry-qty`}
+              type="text"
+              value={carryQty}
+              onChange={(e) => setCarryQty(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !isImeComposing(e)) {
+                  e.preventDefault();
+                  addCarry();
+                }
+              }}
+              autoComplete="off"
+              enterKeyHint="done"
+              placeholder="例：2張"
+              aria-invalid={carryErr === '請填數量' || undefined}
+              className={inputCls}
+            />
+          </div>
+          <div className="col-span-2 sm:col-span-1 sm:self-end">
+            <button type="button" onClick={addCarry} className={`${addBtnCls} w-full justify-center`}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              加入
+            </button>
+          </div>
+        </div>
+        {carryErr && (
+          <p role="alert" className="text-sm font-bold text-red-700">
+            ⚠️ {carryErr}
+          </p>
+        )}
+        {carryCatalog.length === 0 && (
+          <p className="text-xs text-slate-500">想用下拉選？到「常用儲存 → 🎒 物品」貼上「品項*數量」。</p>
+        )}
+        {carryPending && (value.carryItems || []).includes(formatCarry(carryPending.name, carryPending.qty)) && (
+          <SavePrompt
+            text={`「${formatCarry(carryPending.name, carryPending.qty)}」還沒在常用儲存，要存到常用物品嗎？`}
+            onSave={() => {
+              importCarry([carryPending]);
+              showFlash(`已存到常用物品：${carryPending.name}`);
+              setCarryPending(null);
+            }}
+            onSkip={() => setCarryPending(null)}
+          />
+        )}
+        <TagList
           values={value.carryItems || []}
-          onChange={(next) => patch({ carryItems: next })}
-          placeholder="例：筆記本、會議資料"
-          listId={`${uid}-carry`}
-          suggestions={carrySuggestions}
+          onRemove={(i) => patch({ carryItems: (value.carryItems || []).filter((_, idx) => idx !== i) })}
         />
       </FieldCard>
 
@@ -1031,128 +1357,184 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
         {value.needVehicle && (
           <div className="space-y-2.5">
+            {dict.vehicles.length === 0 && (
+              <p className="text-xs text-slate-500">
+                想用下拉選車號？到「常用儲存 → 🚗 車輛」貼上「單位 車號 車型」，之後選車號就會自動帶入車型和管理單位。
+              </p>
+            )}
             {vehicles.map((v, idx) => {
               const dup = hasDupCrew(v);
+              const hit = dictVehicle(v.plate);
+              const manual = dict.vehicles.length === 0 || manualVeh.includes(v.id) || Boolean(v.plate.trim() && !hit);
+              const otherPlates = vehicles.filter((_, i) => i !== idx).map((x) => x.plate.toUpperCase());
+              const needUnitInput = manual || !v.custodianUnit.trim();
+              const needTypeInput = manual || !(v.vehicleType || '').trim();
+              const plateNorm = normalizePlate(v.plate);
+              const incompleteDict = Boolean(hit && (!hit.custodianUnit?.trim() || !hit.vehicleType?.trim()));
+              const askSaveVeh = (manual || incompleteDict) && plateNorm !== '' && (!hit || incompleteDict) && !vehSkip.includes(plateNorm);
+              const canSaveVeh = Boolean(plateNorm && v.custodianUnit.trim() && (v.vehicleType || '').trim());
               return (
-                <div key={v.id} className="space-y-2 rounded-xl border border-slate-300 bg-slate-50 p-3">
+                <div key={v.id} className="space-y-2.5 rounded-xl border border-slate-300 bg-slate-50 p-3">
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-extrabold text-slate-800">第 {idx + 1} 台車</span>
                     <button
                       type="button"
                       onClick={() => setVehicleList(vehicles.filter((_, i) => i !== idx))}
-                      className="inline-flex min-h-[40px] items-center gap-1 rounded-lg px-2 text-sm font-bold text-red-700 hover:bg-red-50"
+                      className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 text-sm font-bold text-red-700 hover:bg-red-50"
                     >
                       <Trash2 className="h-4 w-4" aria-hidden="true" />
                       移除
                     </button>
                   </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+
+                  {/* 車號：下拉；車型、管理單位自動帶入 */}
+                  {dict.vehicles.length > 0 && (
                     <div>
-                      <label htmlFor={`${v.id}-plate`} className="mb-1 block text-xs font-bold text-slate-600">
-                        車號
-                      </label>
-                      <DictSelect
-                        id={`${v.id}-plate`}
-                        value={v.plate}
-                        options={plateOpts}
-                        exclude={vehicles.filter((_, i) => i !== idx).map((x) => x.plate)}
-                        onChange={(pl) => onPlateChange(idx, pl)}
-                        placeholder="例：AB-1234"
-                        emptyLabel="（選車號）"
-                        mono
-                        upper
-                        listName="常用儲存 → 車輛"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor={`${v.id}-type`} className="mb-1 block text-xs font-bold text-slate-600">
-                        車型（選填）
-                      </label>
-                      <DictSelect
-                        id={`${v.id}-type`}
-                        value={v.vehicleType || ''}
-                        options={typeOpts}
-                        onChange={(t) => updateVehicle(idx, { vehicleType: t, icon: vehicleIconForType(t) })}
-                        placeholder="例：小客車"
-                        listName="常用儲存 → 車輛"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor={`${v.id}-unit`} className="mb-1 block text-xs font-bold text-slate-600">
-                        管理單位
+                      <label htmlFor={`${v.id}-plate`} className={subLabelCls}>
+                        車號 <span className="text-red-600">*</span>
                       </label>
                       <select
-                        id={`${v.id}-unit`}
-                        value={v.custodianUnit || ''}
-                        onChange={(e) =>
-                          updateVehicle(idx, { custodianUnit: e.target.value, operatingUnit: e.target.value })
-                        }
-                        className={inputCls}
+                        id={`${v.id}-plate`}
+                        value={manual ? MANUAL : hit?.plate || ''}
+                        onChange={(e) => pickPlate(idx, e.target.value)}
+                        className={`${inputCls} font-mono`}
                       >
-                        <option value="">（不填）</option>
-                        {withCurrent(unitOptions, v.custodianUnit).map((u) => (
-                          <option key={u} value={u}>
-                            {u}
-                          </option>
-                        ))}
+                        <option value="">（選車號）</option>
+                        {dict.vehicles
+                          .filter((d) => !otherPlates.includes(d.plate.toUpperCase()))
+                          .map((d) => (
+                            <option key={d.plate} value={d.plate}>
+                              {d.plate}｜{d.vehicleType || d.purpose || '缺車型'}｜{d.custodianUnit || '缺單位'}
+                            </option>
+                          ))}
+                        <option value={MANUAL}>＋ 新車（不在常用）…</option>
                       </select>
                     </div>
+                  )}
+                  {!manual && hit && (
+                    <p className="rounded-lg bg-white px-3 py-2 text-sm text-slate-800 ring-1 ring-slate-200">
+                      {v.icon} 車型：<strong>{v.vehicleType || '（請補填）'}</strong>　🏢 管理單位：
+                      <strong>{v.custodianUnit || '（請補填）'}</strong>
+                    </p>
+                  )}
+                  {(manual || needUnitInput || needTypeInput) && (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      {manual && (
+                        <div>
+                          <label htmlFor={dict.vehicles.length === 0 ? `${v.id}-plate` : `${v.id}-plate-new`} className={subLabelCls}>
+                            車號 <span className="text-red-600">*</span>
+                          </label>
+                          <input
+                            id={dict.vehicles.length === 0 ? `${v.id}-plate` : `${v.id}-plate-new`}
+                            type="text"
+                            value={v.plate}
+                            onChange={(e) => updateVehicle(idx, { plate: e.target.value.toUpperCase() })}
+                            autoCapitalize="characters"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            autoComplete="off"
+                            placeholder="例：AB-1234"
+                            className={`${inputCls} font-mono`}
+                          />
+                        </div>
+                      )}
+                      {needTypeInput && (
+                        <div>
+                          <label htmlFor={`${v.id}-type`} className={subLabelCls}>
+                            車型
+                          </label>
+                          <input
+                            id={`${v.id}-type`}
+                            type="text"
+                            value={v.vehicleType || ''}
+                            onChange={(e) => updateVehicle(idx, { vehicleType: e.target.value, icon: vehicleIconFor(e.target.value) })}
+                            autoComplete="off"
+                            placeholder="例：小客車"
+                            className={inputCls}
+                          />
+                        </div>
+                      )}
+                      {needUnitInput && (
+                        <div>
+                          <label htmlFor={`${v.id}-unit`} className={subLabelCls}>
+                            管理單位 <span className="text-red-600">*</span>
+                          </label>
+                          <input
+                            id={`${v.id}-unit`}
+                            type="text"
+                            list={`${uid}-units`}
+                            value={v.custodianUnit}
+                            onChange={(e) => updateVehicle(idx, { custodianUnit: e.target.value, operatingUnit: e.target.value })}
+                            autoComplete="off"
+                            placeholder="例：甲單位"
+                            className={inputCls}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {askSaveVeh && (
+                    <SavePrompt
+                      text={
+                        incompleteDict
+                          ? `車號「${plateNorm}」在常用儲存缺車型或單位，要補存起來嗎？`
+                          : `車號「${plateNorm}」還沒在常用儲存，要存到常用車輛嗎？`
+                      }
+                      note={canSaveVeh ? undefined : '要存到常用，單位、車號、車型三樣都要填。'}
+                      saveDisabled={!canSaveVeh}
+                      saveLabel="💾 存到常用車輛"
+                      onSave={() => {
+                        importVehicles([{ unit: v.custodianUnit.trim(), plate: plateNorm, vehicleType: (v.vehicleType || '').trim() }]);
+                        setManualVeh((m) => m.filter((x) => x !== v.id));
+                        updateVehicle(idx, { plate: plateNorm });
+                        showFlash(`已存到常用車輛：${plateNorm}`);
+                      }}
+                      onSkip={() => setVehSkip((s) => [...s, plateNorm])}
+                    />
+                  )}
+
+                  {/* 車長／駕駛（選填）：詢問是否用常用名單 */}
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <div>
-                      <label htmlFor={`${v.id}-cmd`} className="mb-1 block text-xs font-bold text-slate-600">
+                      <label htmlFor={`${v.id}-cmd`} className={subLabelCls}>
                         車長（選填）
                       </label>
-                      <DictSelect
+                      <QuickField
                         id={`${v.id}-cmd`}
                         value={v.commander}
-                        options={peopleOpts}
-                        exclude={[v.driver]}
                         onChange={(n) => updateVehicle(idx, { commander: n })}
+                        chips={crewChips}
+                        allValues={peopleNames}
+                        isKnown={isKnownPerson}
+                        onSave={(n) => savePerson(n, 'crew')}
+                        saveWhat="人員"
+                        ask
+                        askQuestion="要用常用名單選車長嗎？"
+                        placeholder="輸入車長或開啟快選"
+                        exclude={[v.driver]}
                         invalid={dup}
                         describedBy={dup ? `${v.id}-dup` : undefined}
-                        listName="常用儲存 → 人員"
                       />
                     </div>
                     <div>
-                      <label htmlFor={`${v.id}-drv`} className="mb-1 block text-xs font-bold text-slate-600">
+                      <label htmlFor={`${v.id}-drv`} className={subLabelCls}>
                         駕駛（選填）
                       </label>
-                      <DictSelect
+                      <QuickField
                         id={`${v.id}-drv`}
                         value={v.driver}
-                        options={peopleOpts}
-                        exclude={[v.commander]}
                         onChange={(n) => updateVehicle(idx, { driver: n })}
+                        chips={crewChips}
+                        allValues={peopleNames}
+                        isKnown={isKnownPerson}
+                        onSave={(n) => savePerson(n, 'crew')}
+                        saveWhat="人員"
+                        ask
+                        askQuestion="要用常用名單選駕駛嗎？"
+                        placeholder="輸入駕駛或開啟快選"
+                        exclude={[v.commander]}
                         invalid={dup}
                         describedBy={dup ? `${v.id}-dup` : undefined}
-                        listName="常用儲存 → 人員"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor={`${v.id}-asm`} className="mb-1 block text-xs font-bold text-slate-600">
-                        🚩集合點（選填）
-                      </label>
-                      <DictSelect
-                        id={`${v.id}-asm`}
-                        value={v.assemblyPoint || ''}
-                        options={locOpts}
-                        exclude={[v.destination || '']}
-                        onChange={(l) => updateVehicle(idx, { assemblyPoint: l })}
-                        placeholder="例：甲棟前集合場"
-                        listName="常用儲存 → 地點"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor={`${v.id}-dest`} className="mb-1 block text-xs font-bold text-slate-600">
-                        ➡️ 前往地點（選填）
-                      </label>
-                      <DictSelect
-                        id={`${v.id}-dest`}
-                        value={v.destination || ''}
-                        options={locOpts}
-                        exclude={[v.assemblyPoint || '']}
-                        onChange={(l) => updateVehicle(idx, { destination: l })}
-                        placeholder="例：某某賣場"
-                        listName="常用儲存 → 地點"
                       />
                     </div>
                   </div>
@@ -1161,12 +1543,54 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                       ⚠️ 車長與駕駛不能是同一人
                     </p>
                   )}
+
+                  {/* 🚩集合點／➡️ 前往地點（必填）：詢問是否用常用地點 */}
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor={`${v.id}-asm`} className={subLabelCls}>
+                        🚩集合點 <span className="text-red-600">*</span>
+                      </label>
+                      <QuickField
+                        id={`${v.id}-asm`}
+                        value={v.assemblyPoint || ''}
+                        onChange={(l) => updateVehicle(idx, { assemblyPoint: l })}
+                        chips={locChips}
+                        allValues={locDirectory}
+                        isKnown={isKnownLoc}
+                        onSave={savePlace}
+                        saveWhat="地點"
+                        ask
+                        askQuestion="要用常用地點選集合點嗎？"
+                        exclude={[v.destination || '']}
+                        placeholder="例：甲營區－大門口"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor={`${v.id}-dest`} className={subLabelCls}>
+                        ➡️ 前往地點 <span className="text-red-600">*</span>
+                      </label>
+                      <QuickField
+                        id={`${v.id}-dest`}
+                        value={v.destination || ''}
+                        onChange={(l) => updateVehicle(idx, { destination: l })}
+                        chips={locChips}
+                        allValues={locDirectory}
+                        isKnown={isKnownLoc}
+                        onSave={savePlace}
+                        saveWhat="地點"
+                        ask
+                        askQuestion="要用常用地點選前往地點嗎？"
+                        exclude={[v.assemblyPoint || '']}
+                        placeholder="例：某某賣場"
+                      />
+                    </div>
+                  </div>
                 </div>
               );
             })}
             <button
               type="button"
-              onClick={() => setVehicleList([...vehicles, blankVehicle()])}
+              onClick={addVehicleRow}
               className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border-2 border-dashed border-slate-400 px-4 text-sm font-bold text-slate-700 hover:bg-slate-50"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
@@ -1247,14 +1671,14 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
       {/* 動作列 */}
       <div className={`sticky z-10 space-y-2 ${inModal ? 'bottom-0' : 'bottom-[4.75rem] md:bottom-3'} rounded-2xl border border-slate-200 bg-white/95 p-3 shadow-elevated backdrop-blur`}>
-        <label className="flex min-h-[40px] cursor-pointer items-center gap-2 text-xs font-bold text-slate-600">
+        <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-bold text-slate-700">
           <input
             type="checkbox"
-            checked={autoLearn}
-            onChange={(e) => setAutoLearn(e.target.checked)}
-            className="h-4 w-4 accent-emerald-600"
+            checked={saveAsTemplate}
+            onChange={(e) => setSaveAsTemplate(e.target.checked)}
+            className="h-5 w-5 accent-amber-500"
           />
-          儲存時自動把新的地點、人員、車輛記到「常用」
+          ⭐ 同時存成常用行程（之後可一鍵帶入）
         </label>
         <div className="flex flex-wrap gap-2">
           <button

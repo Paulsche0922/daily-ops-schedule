@@ -1,6 +1,7 @@
 import { DEFAULT_PERSONAL_DICTIONARY } from '../data/defaultSeeds';
 import { hashText, LEGACY_DEFAULT_HASHES } from '../data/legacyDefaults';
-import type { ContactPerson, PersonalDictionary, SavedItemTemplate } from '../types/schedule';
+import type { ContactPerson, PersonalDictionary, QuickKey, SavedItemTemplate } from '../types/schedule';
+import { formatCarry, splitCarry, type CarryRow, type PersonRow, type PlaceRow, type VehicleRow } from '../utils/dictPaste';
 
 const DICT_STORAGE_KEY = 'daily_ops_personal_dict_v2';
 const listeners = new Set<() => void>();
@@ -33,6 +34,7 @@ export function getPersonalDictionary(): PersonalDictionary {
       camps: Array.isArray(parsed.camps) ? parsed.camps.filter((x) => typeof x === 'string') : [],
       units: Array.isArray(parsed.units) ? parsed.units.filter((x) => typeof x === 'string') : [],
       vehicleTypes: Array.isArray(parsed.vehicleTypes) ? parsed.vehicleTypes.filter((x) => typeof x === 'string') : [],
+      quick: parsed.quick && typeof parsed.quick === 'object' ? parsed.quick : {},
     };
   } catch {
     return freshDefaults();
@@ -166,6 +168,7 @@ export function importDictionaryBackupCode(code: string, merge = true): boolean 
         camps: Array.isArray(incoming.camps) ? incoming.camps : [],
         units: Array.isArray(incoming.units) ? incoming.units : [],
         vehicleTypes: Array.isArray(incoming.vehicleTypes) ? incoming.vehicleTypes : [],
+        quick: incoming.quick && typeof incoming.quick === 'object' ? incoming.quick : {},
       });
       return true;
     }
@@ -319,4 +322,244 @@ export function removeLegacyDefaults(): number {
     savedItems: (dict.savedItems || []).filter((t) => !(H.savedIds as readonly string[]).includes(t.id)),
   });
   return found.total;
+}
+
+// ───────── v6：貼上新增、快選（最多 15 個）、地區／營區＋某某處、物品＊數量 ─────────
+export const QUICK_MAX = 15;
+export const PLACE_SEP = '－';
+
+/** 記錄最近用過的值（最新的排最前面，最多 15 個，超過自動移除最舊） */
+export function touchQuick(key: QuickKey, values: string[]): void {
+  const clean = cleanUnique(values);
+  if (clean.length === 0) return;
+  const dict = getPersonalDictionary();
+  const quick = { ...(dict.quick || {}) };
+  quick[key] = cleanUnique([...clean, ...(quick[key] || [])]).slice(0, QUICK_MAX);
+  savePersonalDictionary({ ...dict, quick });
+}
+
+/** 快選清單：最近用過的排前面，不足 15 個再用常用儲存補滿；只顯示常用儲存裡有的 */
+export function quickList(dict: PersonalDictionary, key: QuickKey, directory: string[]): string[] {
+  const dir = cleanUnique(directory);
+  const recent = (dict.quick?.[key] || []).filter((v) => dir.includes(v));
+  return cleanUnique([...recent, ...dir]).slice(0, QUICK_MAX);
+}
+
+/** 👤 貼上人員：同名就更新單位／電話（有填才覆寫） */
+export function importPeople(rows: PersonRow[]): { added: number; updated: number } {
+  const dict = getPersonalDictionary();
+  let added = 0;
+  let updated = 0;
+  const fresh: ContactPerson[] = [];
+  for (const r of rows) {
+    const name = r.rankName.trim();
+    if (!name) continue;
+    const idx = dict.people.findIndex((p) => p.rankName === name);
+    if (idx >= 0) {
+      dict.people[idx] = {
+        ...dict.people[idx],
+        ...(r.unit ? { unit: r.unit } : {}),
+        ...(r.phone ? { phone: r.phone } : {}),
+      };
+      updated++;
+    } else {
+      fresh.push({ rankName: name, ...(r.unit ? { unit: r.unit } : {}), ...(r.phone ? { phone: r.phone } : {}) });
+      added++;
+    }
+  }
+  dict.people = [...fresh, ...dict.people];
+  savePersonalDictionary(dict);
+  return { added, updated };
+}
+
+export function vehicleIconFor(type?: string): '🚗' | '🚛' {
+  return /🚛|大|卡|貨|噸|\d(?:\.\d+)?T$/i.test(type || '') ? '🚛' : '🚗';
+}
+
+/** 🚗 貼上車輛（單位＋車號＋車型都要有）：同車號就更新 */
+export function importVehicles(rows: VehicleRow[]): { added: number; updated: number } {
+  const dict = getPersonalDictionary();
+  let added = 0;
+  let updated = 0;
+  const fresh: PersonalDictionary['vehicles'] = [];
+  for (const r of rows) {
+    const plate = r.plate.trim().toUpperCase();
+    if (!plate || !r.unit.trim() || !r.vehicleType.trim()) continue;
+    const next = {
+      plate,
+      icon: vehicleIconFor(r.vehicleType),
+      purpose: '',
+      custodianUnit: r.unit.trim(),
+      vehicleType: r.vehicleType.trim(),
+    };
+    const idx = dict.vehicles.findIndex((v) => v.plate.toUpperCase() === plate);
+    if (idx >= 0) {
+      dict.vehicles[idx] = { ...dict.vehicles[idx], ...next };
+      updated++;
+    } else {
+      fresh.push(next);
+      added++;
+    }
+  }
+  dict.vehicles = [...fresh, ...dict.vehicles];
+  savePersonalDictionary(dict);
+  return { added, updated };
+}
+
+/** 車輛三樣是否齊全（單位＋車號＋車型） */
+export function isVehicleComplete(v: PersonalDictionary['vehicles'][number]): boolean {
+  return Boolean(v.plate?.trim() && v.custodianUnit?.trim() && v.vehicleType?.trim());
+}
+
+/** 📍 地區／營區清單（大地方）：營區清單＋「營區－某某處」的前綴＋舊版單一地點 */
+export function getAreas(dict: PersonalDictionary = getPersonalDictionary()): string[] {
+  const out: string[] = [...(dict.camps || [])];
+  for (const l of dict.locations) {
+    const i = l.indexOf(PLACE_SEP);
+    out.push(i > 0 ? l.slice(0, i) : l);
+  }
+  return cleanUnique(out);
+}
+
+/** 某地區／營區底下的某某處（小地方） */
+export function getSpots(area: string, dict: PersonalDictionary = getPersonalDictionary()): string[] {
+  const a = area.trim();
+  if (!a) return [];
+  return cleanUnique(
+    dict.locations.filter((l) => l.startsWith(`${a}${PLACE_SEP}`)).map((l) => l.slice(a.length + PLACE_SEP.length))
+  );
+}
+
+/** 全部完整地點（給集合點／前往地點用）：有某某處的寫成「營區－某某處」，沒有的只寫地區 */
+export function getAllPlaces(dict: PersonalDictionary = getPersonalDictionary()): string[] {
+  const out: string[] = [];
+  for (const a of getAreas(dict)) {
+    const spots = getSpots(a, dict);
+    out.push(a);
+    for (const s of spots) out.push(`${a}${PLACE_SEP}${s}`);
+  }
+  return cleanUnique(out);
+}
+
+export function placeText(area: string, spot?: string): string {
+  const a = area.trim();
+  const s = (spot || '').trim();
+  return s ? `${a}${PLACE_SEP}${s}` : a;
+}
+
+/** 把「營區－某某處」拆回大、小地方 */
+export function splitPlace(text: string): PlaceRow {
+  const t = text.trim();
+  const i = t.indexOf(PLACE_SEP);
+  return i > 0 ? { area: t.slice(0, i).trim(), spot: t.slice(i + 1).trim() } : { area: t };
+}
+
+export function isKnownPlace(text: string, dict: PersonalDictionary = getPersonalDictionary()): boolean {
+  const { area, spot } = splitPlace(text);
+  if (!area) return false;
+  if (!spot) return getAreas(dict).includes(area);
+  return getSpots(area, dict).includes(spot);
+}
+
+/** 📍 貼上地點（新增的排最前面，方便出現在 15 格快選） */
+export function importPlaces(rows: PlaceRow[]): number {
+  const dict = getPersonalDictionary();
+  const newCamps: string[] = [];
+  const newLocs: string[] = [];
+  const existingCamps = dict.camps || [];
+  let n = 0;
+  for (const r of rows) {
+    const area = r.area.trim();
+    if (!area) continue;
+    if (!existingCamps.includes(area) && !newCamps.includes(area)) {
+      newCamps.push(area);
+      if (!r.spot) n++;
+    }
+    if (r.spot?.trim()) {
+      const full = placeText(area, r.spot);
+      if (!dict.locations.includes(full) && !newLocs.includes(full)) {
+        newLocs.push(full);
+        n++;
+      }
+    }
+  }
+  savePersonalDictionary({
+    ...dict,
+    camps: [...newCamps, ...existingCamps],
+    locations: [...newLocs, ...dict.locations],
+  });
+  return n;
+}
+
+export function removeArea(area: string): void {
+  const dict = getPersonalDictionary();
+  savePersonalDictionary({
+    ...dict,
+    camps: (dict.camps || []).filter((c) => c !== area),
+    locations: dict.locations.filter((l) => l !== area && !l.startsWith(`${area}${PLACE_SEP}`)),
+  });
+}
+
+export function removeSpot(area: string, spot: string): void {
+  const dict = getPersonalDictionary();
+  const full = placeText(area, spot);
+  savePersonalDictionary({ ...dict, locations: dict.locations.filter((l) => l !== full) });
+}
+
+/** 🎒 物品目錄：品項＋常用數量（舊資料沒有數量的，數量留空待補） */
+export interface CarryEntry {
+  name: string;
+  qty: string;
+  raw: string;
+}
+export function getCarryCatalog(dict: PersonalDictionary = getPersonalDictionary()): CarryEntry[] {
+  const out: CarryEntry[] = [];
+  for (const raw of [...dict.materialsAndRules, ...dict.uniforms]) {
+    const c = splitCarry(raw);
+    const name = c ? c.name : raw.trim();
+    if (!name || out.some((x) => x.name === name)) continue;
+    out.push({ name, qty: c ? c.qty : '', raw });
+  }
+  return out;
+}
+
+/** 🎒 貼上物品（品項＊數量）：同品項就更新數量 */
+export function importCarry(rows: CarryRow[]): { added: number; updated: number } {
+  const dict = getPersonalDictionary();
+  const catalog = getCarryCatalog(dict);
+  let added = 0;
+  let updated = 0;
+  const map = new Map(catalog.map((c) => [c.name, c.qty ? formatCarry(c.name, c.qty) : c.raw]));
+  const fresh: string[] = [];
+  for (const r of rows) {
+    if (!r.name.trim() || !r.qty.trim()) continue;
+    if (map.has(r.name)) updated++;
+    else {
+      added++;
+      fresh.push(r.name);
+    }
+    map.set(r.name, formatCarry(r.name, r.qty));
+  }
+  const ordered = [...fresh, ...catalog.map((c) => c.name).filter((n) => !fresh.includes(n))];
+  savePersonalDictionary({ ...dict, materialsAndRules: ordered.map((n) => map.get(n) as string), uniforms: [] });
+  return { added, updated };
+}
+
+export function removeCarry(name: string): void {
+  const dict = getPersonalDictionary();
+  const keep = (raw: string) => (splitCarry(raw)?.name ?? raw.trim()) !== name;
+  savePersonalDictionary({
+    ...dict,
+    materialsAndRules: dict.materialsAndRules.filter(keep),
+    uniforms: dict.uniforms.filter(keep),
+  });
+}
+
+/** 單位清單（承辦人、車輛管理單位的輸入提示）：人員＋車輛＋舊版單位清單 */
+export function getUnitOptions(dict: PersonalDictionary = getPersonalDictionary()): string[] {
+  return cleanUnique([
+    ...dict.people.map((p) => p.unit || ''),
+    ...dict.vehicles.map((v) => v.custodianUnit || ''),
+    ...(dict.units || []),
+  ]);
 }
