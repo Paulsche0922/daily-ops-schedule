@@ -87,6 +87,16 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const [pending, setPending] = useState<PendingOrder | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [savingOrder, setSavingOrder] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+
+  const toggleExpand = useCallback((id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
 
   // 從「常用儲存」帶入後回來：恢復原本編輯中的表單
   useEffect(() => {
@@ -102,6 +112,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     if (d === selectedDate) return;
     if (pending && !window.confirm('拖曳調整的順序還沒存檔，要放棄並切換日期嗎？')) return;
     setPending(null);
+    setExpandedIds(new Set());
     rawChangeDate(d);
   };
 
@@ -282,6 +293,46 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     for (let i = at; i >= 0 && arr[i].kind === 'item'; i -= 1) pos += 1;
     const title = itemById.get(id)?.title || '';
     return `「${title}」移到${SECTION_META[sec].label}第 ${pos} 項，${time.isTBD ? '時間待定' : `新時間 ${time.startTime}`}`;
+  };
+
+  /** 取得該筆行程目前在 tokens 中所屬的時段 */
+  const sectionOfInTokens = (id: string): DaySection => {
+    const idx = tokens.findIndex((t) => t.kind === 'item' && t.id === id);
+    if (idx === -1) return sectionOf(itemById.get(id) as ScheduleItem);
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      const t = tokens[i];
+      if (t.kind === 'anchor') return t.sec;
+    }
+    return 'morning';
+  };
+
+  /** 手機／點選方式：直接把行程移到指定時段（包含空時段），不需長距離拖曳 */
+  const handleMoveToSection = (id: string, targetSec: DaySection) => {
+    const arr = tokens.filter((t) => !(t.kind === 'item' && t.id === id));
+    const anchorIdx = arr.findIndex((t) => t.kind === 'anchor' && t.sec === targetSec);
+    if (anchorIdx === -1) return;
+    let insertIdx = anchorIdx + 1;
+    while (insertIdx < arr.length && arr[insertIdx].kind === 'item') {
+      insertIdx += 1;
+    }
+    const msg = handleMove(id, insertIdx);
+    flash(`↕️ ${msg}（請按下方「存檔」生效）`);
+  };
+
+  /** 上下微調一格順序（跨過時段標頭也可） */
+  const handleStepOrder = (id: string, dir: -1 | 1) => {
+    const curIdx = tokens.findIndex((t) => t.kind === 'item' && t.id === id);
+    if (curIdx === -1) return;
+    const target = curIdx + dir;
+    if (target < 1 || target > tokens.length - 1) return;
+    const msg = handleMove(id, target);
+    flash(`↕️ ${msg}（請按下方「存檔」生效）`);
+  };
+
+  const allExpanded = activeItems.length > 0 && activeItems.every((it) => expandedIds.has(it.id));
+  const toggleExpandAll = () => {
+    if (allExpanded) setExpandedIds(new Set());
+    else setExpandedIds(new Set(activeItems.map((it) => it.id)));
   };
 
   const updatePendingTime = (id: string, next: SlotTime) =>
@@ -573,12 +624,32 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
           <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
           貼上別人整理好的會議／行程訊息
         </button>
-        {activeItems.length > 1 && (
-          <p className="text-xs text-slate-500">
-            {dragEnabled
-              ? '按住卡片左上角 ⋮⋮ 拖曳，可調整先後或拖到別的時段（會顯示新時間，按存檔才生效）。'
-              : '篩選或搜尋中無法拖曳，請切回「全部」並清除搜尋。'}
-          </p>
+        {activeItems.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <p className="min-w-0 flex-1 text-xs text-slate-500">
+              {dragEnabled
+                ? '按住左側 ⋮⋮ 拖曳可調順序或跨時段，也可點「展開」直接點選移到時段（按存檔生效）。'
+                : '篩選或搜尋中無法拖曳，請切回「全部」並清除搜尋。'}
+            </p>
+            <button
+              type="button"
+              onClick={toggleExpandAll}
+              aria-expanded={allExpanded}
+              className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-extrabold text-slate-700 hover:bg-slate-100"
+            >
+              {allExpanded ? (
+                <>
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  全部收合
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  全部展開
+                </>
+              )}
+            </button>
+          </div>
         )}
       </section>
 
@@ -589,37 +660,74 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             tokens={tokens}
             itemLabel={(id) => itemById.get(id)?.title || ''}
             onMove={handleMove}
-            renderAnchor={(sec) => {
-              const count = (() => {
-                const start = tokens.findIndex((t) => t.kind === 'anchor' && t.sec === sec);
-                let n = 0;
-                for (let i = start + 1; i < tokens.length && tokens[i].kind === 'item'; i += 1) n += 1;
-                return n;
-              })();
-              return (
-                <h2 className="flex items-center gap-2 py-1 text-sm font-extrabold text-slate-700">
-                  <span className="rounded-lg bg-slate-800 px-2.5 py-0.5 text-white">{SECTION_META[sec].label}</span>
-                  {count > 0 ? (
-                    <span className="text-slate-500">{count} 項</span>
-                  ) : (
-                    <span className="text-xs font-semibold text-slate-400 print:hidden">（無，可拖曳到這裡）</span>
+            renderAnchor={(sec, { isDragging, isDropTarget, count }) => (
+              <div className="space-y-1.5">
+                <h2
+                  className={`flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-sm font-extrabold transition ${
+                    isDropTarget
+                      ? 'bg-emerald-100 text-emerald-950 ring-2 ring-emerald-500'
+                      : 'text-slate-700'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <span
+                      className={`rounded-lg px-2.5 py-0.5 text-white ${
+                        isDropTarget ? 'bg-emerald-700' : 'bg-slate-800'
+                      }`}
+                    >
+                      {SECTION_META[sec].label}
+                    </span>
+                    <span className={isDropTarget ? 'text-emerald-900' : 'text-slate-500'}>
+                      {count > 0 ? `${count} 項` : '0 項'}
+                    </span>
+                  </span>
+                  {isDropTarget && (
+                    <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-xs font-extrabold text-white print:hidden">
+                      放開移到這裡
+                    </span>
                   )}
                 </h2>
-              );
-            }}
+                {count === 0 && (
+                  <div
+                    className={`flex items-center justify-center rounded-xl border-2 border-dashed px-3 text-center text-xs font-bold transition print:hidden ${
+                      isDropTarget
+                        ? 'min-h-[64px] border-emerald-500 bg-emerald-50 text-emerald-900 ring-2 ring-emerald-200'
+                        : isDragging
+                          ? 'min-h-[56px] border-emerald-300 bg-emerald-50/40 text-emerald-700'
+                          : 'min-h-[44px] border-slate-300 bg-slate-50/70 text-slate-400'
+                    }`}
+                  >
+                    {isDropTarget
+                      ? `放開即可移到「${SECTION_META[sec].label}」`
+                      : isDragging
+                        ? `拖曳到這裡放入「${SECTION_META[sec].label}」`
+                        : '此時段目前無行程（可拖曳或點選「移到時段」放進來）'}
+                  </div>
+                )}
+              </div>
+            )}
             renderItem={(id, handle) => {
               const it = itemById.get(id);
               if (!it) return null;
               const order = tokens.filter((t) => t.kind === 'item');
               const index = order.findIndex((t) => t.kind === 'item' && t.id === id) + 1;
+              const tokenIdx = tokens.findIndex((t) => t.kind === 'item' && t.id === id);
               const moved = pending?.moved.includes(id);
               const slot = slotOf(id);
+              const curSec = sectionOfInTokens(id);
               return (
                 <UnifiedCard
                   item={it}
                   index={index}
                   includePhone={includePhone}
+                  expanded={expandedIds.has(id)}
+                  onToggleExpand={() => toggleExpand(id)}
                   handle={handle}
+                  currentSection={curSec}
+                  onMoveToSection={(sec) => handleMoveToSection(id, sec)}
+                  onStepOrder={(dir) => handleStepOrder(id, dir)}
+                  canMoveUp={tokenIdx > 1}
+                  canMoveDown={tokenIdx < tokens.length - 1}
                   pendingTime={
                     moved
                       ? {
@@ -677,6 +785,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                   item={it}
                   index={indexMap.get(it.id) ?? 0}
                   includePhone={includePhone}
+                  expanded={expandedIds.has(it.id)}
+                  onToggleExpand={() => toggleExpand(it.id)}
                   onEdit={(x) => {
                     setEditorTitle('✏️ 編輯行程');
                     setEditing(x);
