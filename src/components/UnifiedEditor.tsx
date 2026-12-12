@@ -573,10 +573,10 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 }) => {
   const uid = useId();
   const [dict, setDict] = useState<PersonalDictionary>(() => getPersonalDictionary());
-  // 地點：大地方（地區／營區）＋小地方（某某處）
+  // 地點：大地方（地區／營區快選）＋小地方（某某處下拉／新增）
   const [area, setArea] = useState('');
-  const [spot, setSpot] = useState('');
-  const [spotManual, setSpotManual] = useState(false);
+  const [areaInput, setAreaInput] = useState('');
+  const [spotInput, setSpotInput] = useState('');
   const [locErr, setLocErr] = useState('');
   const [locPending, setLocPending] = useState('');
   // 攜帶物品：下拉＋數量
@@ -652,18 +652,37 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   };
 
   // ── 地點 ──
-  const addPlace = () => {
-    const a = area.trim();
-    if (!a) {
-      setLocErr('請先點選或輸入地區／營區');
+  const commitPlace = (rawArea: string, rawSpot = '') => {
+    const parsed = rawSpot.trim() ? { area: rawArea.trim(), spot: rawSpot.trim() } : splitPlace(rawArea);
+    if (!parsed.area) {
+      setLocErr('請輸入地區或地點');
       return;
     }
-    const full = placeText(a, spot);
+    const full = placeText(parsed.area, parsed.spot);
     if (!value.locations.includes(full)) patch({ locations: [...value.locations, full] });
-    setSpot('');
-    setSpotManual(false);
     setLocErr('');
     setLocPending(isKnownPlace(full, dict) ? '' : full);
+  };
+  const addFromAreaInput = () => {
+    const raw = areaInput.trim();
+    if (!raw) {
+      setLocErr('請輸入地區或地點（例如：甲營區 或 甲營區/中山室）');
+      return;
+    }
+    const parsed = splitPlace(raw);
+    commitPlace(parsed.area, parsed.spot || '');
+    setArea(parsed.area);
+    setAreaInput('');
+    setSpotInput('');
+  };
+  const addFromSpotInput = () => {
+    if (!area.trim()) return;
+    if (!spotInput.trim()) {
+      commitPlace(area);
+      return;
+    }
+    commitPlace(area, spotInput);
+    setSpotInput('');
   };
 
   // ── 承辦人 ──
@@ -982,109 +1001,125 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
         </label>
       </FieldCard>
 
-      {/* 2 地點：大地方快選＋小地方下拉 */}
-      <FieldCard num={2} label="地點" hint="先點地區／營區（大地方），再選某某處（小地方），按「加入地點」。">
-        <div>
-          <label htmlFor={`${uid}-area`} className={subLabelCls}>
-            地區／營區
-          </label>
-          <input
-            id={`${uid}-area`}
-            type="text"
-            value={area}
-            onChange={(e) => {
-              setArea(e.target.value);
-              setSpot('');
-              setSpotManual(false);
-              setLocErr('');
-            }}
-            list={`${uid}-areas`}
-            autoComplete="off"
-            enterKeyHint="done"
-            placeholder="點下方快選，或輸入新的地區／營區"
-            aria-invalid={Boolean(locErr) || undefined}
-            aria-describedby={locErr ? `${uid}-loc-err` : undefined}
-            className={inputCls}
-          />
-        </div>
-        <QuickChips
-          label="地區／營區快選"
-          options={areaChips}
-          selected={area ? [area.trim()] : []}
-          onPick={(a) => {
-            setArea(a === area.trim() ? '' : a);
-            setSpot('');
-            setSpotManual(false);
-            setLocErr('');
-          }}
-        />
-        {areaChips.length === 0 && (
-          <p className="text-xs text-slate-500">常用儲存還沒有地點，可到「常用儲存 → 📍 地點」整段貼上。</p>
+      {/* 2 地點：大地方快選＋小地方下拉＋直接輸入加入 */}
+      <FieldCard num={2} label="地點" hint="點選地區／營區（大地方）後可下拉選某某處；沒有在名單裡的地點可直接輸入按「加入」。">
+        {areaChips.length > 0 && (
+          <div className="space-y-1.5">
+            <span className={subLabelCls}>地區／營區（大地方快選）</span>
+            <QuickChips
+              label="地區／營區快選"
+              options={areaChips}
+              selected={area ? [area.trim()] : []}
+              onPick={(a) => {
+                setArea(a === area.trim() ? '' : a);
+                setSpotInput('');
+                setLocErr('');
+              }}
+            />
+          </div>
         )}
+
         {area.trim() !== '' && (
-          <div>
-            <label htmlFor={`${uid}-spot`} className={subLabelCls}>
-              {area.trim()} 的某某處（選填）
-            </label>
-            {spots.length > 0 && !spotManual ? (
-              <select
-                id={`${uid}-spot`}
-                value={spot}
-                onChange={(e) => {
-                  if (e.target.value === MANUAL) {
-                    setSpotManual(true);
-                    setSpot('');
-                  } else setSpot(e.target.value);
-                }}
-                className={inputCls}
+          <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-extrabold text-emerald-950">📍 {area.trim()}（小地方／某某處）</span>
+              <button
+                type="button"
+                onClick={() => commitPlace(area)}
+                className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100"
               >
-                <option value="">（只寫 {area.trim()}）</option>
-                {spots.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-                <option value={MANUAL}>＋ 新增位置…</option>
-              </select>
-            ) : (
-              <div className="space-y-1">
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                只加「{area.trim()}」
+              </button>
+            </div>
+            {spots.length > 0 && (
+              <div>
+                <label htmlFor={`${uid}-spot-sel`} className={subLabelCls}>
+                  從已存位置下拉選（選了直接加入）
+                </label>
+                <select
+                  id={`${uid}-spot-sel`}
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) commitPlace(area, e.target.value);
+                  }}
+                  className={inputCls}
+                >
+                  <option value="">（選 {area.trim()} 的某某處…）</option>
+                  {spots.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div>
+              <label htmlFor={`${uid}-spot`} className={subLabelCls}>
+                新增「{area.trim()}」的其他位置
+              </label>
+              <div className="flex gap-2">
                 <input
                   id={`${uid}-spot`}
                   type="text"
-                  value={spot}
-                  onChange={(e) => setSpot(e.target.value)}
+                  value={spotInput}
+                  onChange={(e) => setSpotInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !isImeComposing(e)) {
                       e.preventDefault();
-                      addPlace();
+                      addFromSpotInput();
                     }
                   }}
-                  autoFocus={spotManual}
                   autoComplete="off"
                   enterKeyHint="done"
                   placeholder="例：中山室、甲棟前集合場"
                   className={inputCls}
                 />
-                {spots.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSpotManual(false);
-                      setSpot('');
-                    }}
-                    className="min-h-[40px] text-sm font-bold text-sky-800 underline"
-                  >
-                    改用下拉選單
-                  </button>
-                )}
+                <button type="button" onClick={addFromSpotInput} className={addBtnCls}>
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  加入
+                </button>
               </div>
-            )}
+            </div>
           </div>
         )}
-        <button type="button" onClick={addPlace} className={addBtnCls}>
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          加入地點{area.trim() ? `：${placeText(area, spot)}` : ''}
-        </button>
+
+        <div>
+          <label htmlFor={`${uid}-area`} className={subLabelCls}>
+            {areaChips.length > 0 ? '不在快選？直接新增地區或地點' : '新增地點'}
+          </label>
+          <div className="flex gap-2">
+            <input
+              id={`${uid}-area`}
+              type="text"
+              value={areaInput}
+              onChange={(e) => {
+                setAreaInput(e.target.value);
+                setLocErr('');
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !isImeComposing(e)) {
+                  e.preventDefault();
+                  addFromAreaInput();
+                }
+              }}
+              list={`${uid}-areas`}
+              autoComplete="off"
+              enterKeyHint="done"
+              placeholder="例：甲營區 或 甲營區/中山室 或 某某車站"
+              aria-invalid={Boolean(locErr) || undefined}
+              aria-describedby={locErr ? `${uid}-loc-err` : undefined}
+              className={inputCls}
+            />
+            <button type="button" onClick={addFromAreaInput} className={addBtnCls}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              加入
+            </button>
+          </div>
+        </div>
+        {areaChips.length === 0 && (
+          <p className="text-xs text-slate-500">常用儲存還沒有地點，也可以到「常用儲存 → 📍 地點」一次貼上整批地點。</p>
+        )}
         {locErr && (
           <p id={`${uid}-loc-err`} role="alert" className="text-sm font-bold text-red-700">
             ⚠️ {locErr}
@@ -1359,7 +1394,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           <div className="space-y-2.5">
             {dict.vehicles.length === 0 && (
               <p className="text-xs text-slate-500">
-                想用下拉選車號？到「常用儲存 → 🚗 車輛」貼上「單位 車號 車型」，之後選車號就會自動帶入車型和管理單位。
+                想用下拉選車號？到「常用儲存 → 🚗 車輛」貼上「單位/車號/車型」，之後選車號就會自動帶入車型和管理單位。
               </p>
             )}
             {vehicles.map((v, idx) => {

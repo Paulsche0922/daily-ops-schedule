@@ -447,11 +447,11 @@ export function placeText(area: string, spot?: string): string {
   return s ? `${a}${PLACE_SEP}${s}` : a;
 }
 
-/** 把「營區－某某處」拆回大、小地方 */
+/** 把「營區－某某處」或「營區/某某處」拆回大、小地方 */
 export function splitPlace(text: string): PlaceRow {
   const t = text.trim();
-  const i = t.indexOf(PLACE_SEP);
-  return i > 0 ? { area: t.slice(0, i).trim(), spot: t.slice(i + 1).trim() } : { area: t };
+  const m = t.match(/^([^－/／:：]+)[－/／:：](.+)$/);
+  return m ? { area: m[1].trim(), spot: m[2].trim() } : { area: t };
 }
 
 export function isKnownPlace(text: string, dict: PersonalDictionary = getPersonalDictionary()): boolean {

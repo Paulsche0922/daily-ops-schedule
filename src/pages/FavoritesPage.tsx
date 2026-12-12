@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ClipboardPaste, Copy, CornerDownLeft, Phone, Trash2, Upload } from 'lucide-react';
+import { ArrowLeft, ClipboardPaste, Copy, CornerDownLeft, FileEdit, Phone, Trash2, Upload } from 'lucide-react';
 import {
   exportDictionaryBackupCode,
   findLegacyDefaults,
@@ -41,13 +41,15 @@ const delBtnCls =
   'inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-sm font-bold text-red-700 hover:bg-red-50';
 
 /**
- * 📋 貼上新增：整段貼上 → 即時顯示「可存入／未存入（缺什麼）」→ 按存入。
- * 必填條件寫在標題括號裡，缺了就不存，列出來讓使用者補。
+ * 📋 貼上新增：先給清楚的固定格式與範例，使用者可以一鍵帶入／複製範例改成自己的內容再存入。
+ * 全站不用「空格」猜欄位，統一用明確符號（/ 或 *），一眼就懂、不容易誤判。
  */
 function PasteBox<T>({
   id,
   label,
+  formatRule,
   required,
+  ruleNote,
   example,
   parse,
   renderRow,
@@ -55,7 +57,9 @@ function PasteBox<T>({
 }: {
   id: string;
   label: string;
+  formatRule: string;
   required: string;
+  ruleNote: string;
   example: string;
   parse: (text: string) => PasteResult<T>;
   renderRow: (row: T) => React.ReactNode;
@@ -67,21 +71,62 @@ function PasteBox<T>({
   const pasteFromClipboard = async () => {
     try {
       const t = await navigator.clipboard.readText();
-      if (t) setText((prev) => (prev.trim() ? `${prev.replace(/\s+$/, '')}\n${t}` : t));
+      if (t) {
+        setText((prev) => (prev.trim() ? `${prev.replace(/\s+$/, '')}\n${t}` : t));
+        setMsg('');
+      }
     } catch {
-      setMsg('無法讀取剪貼簿，請在框內長按「貼上」');
+      setMsg('無法讀取剪貼簿，請在輸入框裡長按「貼上」');
     }
   };
   return (
-    <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3">
-      <label htmlFor={id} className="block text-base font-extrabold text-slate-900">
-        📋 貼上新增{label}
-        <span className="ml-1 text-sm font-bold text-red-700">（必填：{required}）</span>
-      </label>
-      <p id={`${id}-hint`} className="whitespace-pre-line text-xs text-slate-600">
-        一行一筆，整段貼上就好，不用一筆一筆填。範例：{'\n'}
-        <span className="font-mono text-slate-700">{example}</span>
-      </p>
+    <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5">
+      <div className="space-y-2">
+        <label htmlFor={id} className="block text-base font-extrabold text-slate-900">
+          📋 貼上新增{label}
+        </label>
+
+        {/* 格式說明卡片 */}
+        <div id={`${id}-hint`} className="space-y-2 rounded-xl bg-sky-50 p-3 ring-1 ring-sky-200">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <span className="rounded-md bg-sky-700 px-2 py-0.5 text-xs font-extrabold text-white">固定格式</span>
+            <span className="font-mono text-base font-extrabold text-sky-950">{formatRule}</span>
+          </div>
+          <p className="text-xs leading-relaxed text-slate-700">
+            <strong className="text-red-700">必填：{required}</strong>。{ruleNote}
+          </p>
+          <div className="rounded-lg bg-white p-2.5 ring-1 ring-sky-100">
+            <p className="mb-1 text-xs font-bold text-slate-500">範例（直接照這個格式改字就好）：</p>
+            <pre className="whitespace-pre-wrap font-mono text-sm leading-relaxed text-slate-900">{example}</pre>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setText(example);
+                setMsg('已帶入範例，把範例文字改成你的資料後，按下方「存入常用」');
+                document.getElementById(id)?.focus();
+              }}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-sky-700 px-3.5 text-sm font-extrabold text-white hover:bg-sky-800"
+            >
+              <FileEdit className="h-4 w-4" aria-hidden="true" />
+              套用範例直接改
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const ok = await copyText(example);
+                setMsg(ok ? '已複製範例，可在記事本／LINE 改好再貼回來' : '複製失敗');
+              }}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-sky-300 bg-white px-3.5 text-sm font-bold text-sky-900 hover:bg-sky-100"
+            >
+              <Copy className="h-4 w-4" aria-hidden="true" />
+              複製範例
+            </button>
+          </div>
+        </div>
+      </div>
+
       <textarea
         id={id}
         rows={5}
@@ -92,7 +137,7 @@ function PasteBox<T>({
         }}
         aria-describedby={`${id}-hint ${id}-status`}
         spellCheck={false}
-        placeholder="在這裡貼上…"
+        placeholder={`一行一筆，照格式「${formatRule}」貼上或輸入…`}
         className="min-h-[120px] w-full rounded-xl border border-slate-400 bg-white p-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400"
       />
       <div className="flex flex-wrap gap-2">
@@ -107,7 +152,10 @@ function PasteBox<T>({
         {text && (
           <button
             type="button"
-            onClick={() => setText('')}
+            onClick={() => {
+              setText('');
+              setMsg('');
+            }}
             className="min-h-[44px] rounded-xl px-3 text-sm font-bold text-slate-600 hover:bg-slate-100"
           >
             清空
@@ -129,7 +177,7 @@ function PasteBox<T>({
           )}
           {result.bad.length > 0 && (
             <>
-              <p className="text-sm font-extrabold text-amber-800">⚠️ 未存入 {result.bad.length} 行（補齊後再貼一次）</p>
+              <p className="text-sm font-extrabold text-amber-800">⚠️ 未存入 {result.bad.length} 行（請照上方格式修改後再存）</p>
               <ul className="space-y-1 text-sm text-amber-950">
                 {result.bad.map((b, i) => (
                   <li key={i} className="rounded-lg bg-amber-50 px-2.5 py-1.5 ring-1 ring-amber-200">
@@ -267,7 +315,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
         <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">⭐ 常用儲存</h1>
         <p className="text-sm text-slate-600">
-          人員、車輛、地點、物品都用<strong>整段貼上</strong>新增；存入後，新增行程頁面就能用快選或下拉選單直接點選。
+          點「<strong>套用範例直接改</strong>」或「<strong>複製範例</strong>」，照固定格式改完貼上就好，不用管空格；存入後新增行程就能直接快選。
         </p>
         <div role="group" aria-label="常用分類" className="mt-3 grid grid-cols-3 gap-1.5 sm:grid-cols-5">
           {tabs.map((t) => (
@@ -346,8 +394,10 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
           <PasteBox
             id="fav-paste-people"
             label="人員"
+            formatRule="級職姓名/單位/電話"
             required="級職姓名"
-            example={'甲單位 中尉王小明 0912-345-678\n上士李大華 0922-111-222\n下士陳小強'}
+            ruleNote="用「/」隔開欄位，不用管空格；單位、電話可以省略不寫（一行一位）。"
+            example={'中尉王小明/甲單位/0912-345-678\n上士李大華/乙單位/0922-111-222\n下士陳小強'}
             parse={(t) => parsePeoplePaste(t, units)}
             renderRow={(r) => (
               <>
@@ -362,7 +412,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
           />
           <SavedHeader title="已存人員（新增行程時用快選顯示）" count={dict.people.length} />
           {dict.people.length === 0 ? (
-            <Empty text="還沒有人員，先在上面貼上名單" />
+            <Empty text="還沒有人員，點上方「套用範例直接改」最快" />
           ) : (
             <ul className="space-y-1.5">
               {dict.people.map((p) => (
@@ -391,8 +441,10 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
           <PasteBox
             id="fav-paste-vehicles"
             label="車輛"
-            required="單位、車號、車型，三樣都要有"
-            example={'甲單位 AB-1234 小客車\n乙單位 CD-5678 大貨車'}
+            formatRule="單位/車號/車型"
+            required="單位、車號、車型（三欄都要寫）"
+            ruleNote="用「/」隔開三欄，不用管空格；少任何一欄就不會存入（一行一台）。"
+            example={'甲單位/AB-1234/小客車\n乙單位/CD-5678/大貨車'}
             parse={(t) => parseVehiclesPaste(t, units)}
             renderRow={(r) => (
               <>
@@ -405,7 +457,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
           />
           <SavedHeader title="已存車輛（派車時選車號，自動帶入車型、管理單位）" count={dict.vehicles.length} />
           {dict.vehicles.length === 0 ? (
-            <Empty text="還沒有車輛，先在上面貼上「單位 車號 車型」" />
+            <Empty text="還沒有車輛，點上方「套用範例直接改」填「單位/車號/車型」" />
           ) : (
             <ul className="space-y-1.5">
               {dict.vehicles.map((v) => (
@@ -414,7 +466,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
                   <strong className="font-mono">{v.plate}</strong>
                   <span className="text-slate-600">｜{v.vehicleType || '（缺車型）'}</span>
                   {!isVehicleComplete(v) && (
-                    <span className="mt-0.5 block text-xs font-bold text-amber-700">⚠️ 舊資料缺欄位，用上面貼上同車號的完整資料就會補齊</span>
+                    <span className="mt-0.5 block text-xs font-bold text-amber-700">⚠️ 舊資料缺欄位，照「單位/車號/車型」貼上同車號即可補齊</span>
                   )}
                 </ListRow>
               ))}
@@ -429,8 +481,10 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
           <PasteBox
             id="fav-paste-places"
             label="地點"
-            required="地區／營區"
-            example={'甲營區 中山室\n甲營區：大門口、甲棟前集合場\n某某市 火車站前站\n乙營區'}
+            formatRule="地區或營區/某某處"
+            required="地區或營區"
+            ruleNote="用「/」把大地方和小地方隔開，不用管空格；只寫地區或營區也可以（一行一筆）。"
+            example={'甲營區/中山室\n甲營區/大門口\n甲營區/甲棟前集合場\n某某市火車站'}
             parse={parsePlacesPaste}
             renderRow={(r) => (
               <>
@@ -442,7 +496,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
           />
           <SavedHeader title="已存地點（大地方用快選、某某處用下拉）" count={areas.length + spotCount} />
           {areas.length === 0 ? (
-            <Empty text="還沒有地點，先在上面貼上「營區 某某處」" />
+            <Empty text="還沒有地點，點上方「套用範例直接改」填「地區或營區/某某處」" />
           ) : (
             <ul className="space-y-1.5">
               {areas.map((a) => {
@@ -484,8 +538,10 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
           <PasteBox
             id="fav-paste-carry"
             label="物品"
-            required="品項＊數量"
-            example={'筆記本*10本\n摺疊桌*2張\n礦泉水 3箱'}
+            formatRule="品項*數量"
+            required="品項與數量（中間用 * 隔開）"
+            ruleNote="一定要用「*」寫上數量，不用管空格；沒寫數量不會存入（一行一項）。"
+            example={'筆記本*10本\n摺疊桌*2張\n礦泉水*3箱'}
             parse={parseCarryPaste}
             renderRow={(r) => (
               <>
@@ -497,7 +553,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
           />
           <SavedHeader title="已存物品（新增行程時下拉選＋數量）" count={carry.length} />
           {carry.length === 0 ? (
-            <Empty text="還沒有物品，先在上面貼上「品項*數量」" />
+            <Empty text="還沒有物品，點上方「套用範例直接改」填「品項*數量」" />
           ) : (
             <ul className="space-y-1.5">
               {carry.map((c) => (
