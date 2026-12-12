@@ -99,9 +99,49 @@ function isUnitToken(t: string, knownUnits: string[]): boolean {
 }
 
 /**
- * 👤 人員：一行一位。
+ * 判斷一筆名稱是否像「團體／公差／不具名人數」（例：各連公差*2、乙單位公差*9員、各單位主管、全體同仁）
+ * 這類項目只放「與會人員」，不該出現在主持長官、承辦人、車長、駕駛。
+ */
+export function looksLikeGroupEntry(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  // 含 *數量／×數量（例：各連公差*2、乙單位公差*9員）
+  if (/[*＊×]\s*\d/.test(s) || /[xX]\s*\d/.test(s)) return true;
+  // 含明確人數詞（例：公差2員、派3人、9員、5名）
+  if (/\d+\s*[員人名組班排]/.test(s)) return true;
+  // 若開頭是具體個人軍階（如 中尉王小明）且不含數量／公差，算個人
+  if (hasRank(s) && !/(公差|全體|全員|各[單位連排班組科處])/.test(s)) return false;
+  // 明顯團體／職務集合詞（不具名）
+  if (/(公差|全體|全員|全營|全連|官兵|同仁|人員|代表|幹部|主管|值星|衛哨|哨兵|安官)/.test(s)) return true;
+  if (/^各[\u4e00-\u9fff]{1,4}$/.test(s)) return true;
+  return false;
+}
+
+/**
+ * 👥 團體／公差：一行一筆（也支援用「、」分開）。
+ * 例：各單位主管、各單位公差*2、乙單位公差*9員
+ */
+export function parseGroupsPaste(text: string): PasteResult<string> {
+  const ok: string[] = [];
+  const bad: PasteBad[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = cleanLine(raw);
+    if (isSkippable(line)) continue;
+    for (const part of line.split(/[、，,;；]+/).map((x) => x.trim()).filter(Boolean)) {
+      if (!/[\u4e00-\u9fffA-Za-z]/.test(part)) {
+        bad.push({ line: part, reason: '缺少團體或公差名稱' });
+        continue;
+      }
+      if (!ok.includes(part)) ok.push(part);
+    }
+  }
+  return { ok, bad };
+}
+
+/**
+ * 👤 個人名單：一行一位。
  * 標準格式：「級職姓名/單位/電話」（單位、電話可不填；支援 / ／ ｜ 、 ， Tab 分隔）。
- * 不靠空格拆欄位，名字有空格也不會被亂拆。
+ * 不靠空格拆欄位，名字有空格也不會被亂拆；公差／人數會提醒改貼到「團體／公差」。
  */
 export function parsePeoplePaste(text: string, knownUnits: string[] = []): PasteResult<PersonRow> {
   const ok: PersonRow[] = [];
@@ -150,6 +190,10 @@ export function parsePeoplePaste(text: string, knownUnits: string[] = []): Paste
 
     if (!name || !/[\u4e00-\u9fffA-Za-z]/.test(name)) {
       bad.push({ line, reason: '缺少級職姓名（格式：級職姓名/單位/電話）' });
+      continue;
+    }
+    if (looksLikeGroupEntry(name) && !phone) {
+      bad.push({ line, reason: '這筆像公差／人數（沒寫個人姓名），請貼到下方「👥 團體／公差」' });
       continue;
     }
     const row: PersonRow = { rankName: name, ...(unit ? { unit } : {}), ...(phone ? { phone } : {}) };

@@ -35,6 +35,7 @@ export const DEFAULT_PERSONAL_DICTIONARY: PersonalDictionary = {
   savedItems: [],
   camps: [],
   units: [],
+  groups: [],
 };
 
 /** 新的一天：留職編組預設空白，不帶入任何人名 */

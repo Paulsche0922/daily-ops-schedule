@@ -34,6 +34,7 @@ export function getPersonalDictionary(): PersonalDictionary {
       camps: Array.isArray(parsed.camps) ? parsed.camps.filter((x) => typeof x === 'string') : [],
       units: Array.isArray(parsed.units) ? parsed.units.filter((x) => typeof x === 'string') : [],
       vehicleTypes: Array.isArray(parsed.vehicleTypes) ? parsed.vehicleTypes.filter((x) => typeof x === 'string') : [],
+      groups: Array.isArray(parsed.groups) ? parsed.groups.filter((x) => typeof x === 'string') : [],
       quick: parsed.quick && typeof parsed.quick === 'object' ? parsed.quick : {},
     };
   } catch {
@@ -168,6 +169,7 @@ export function importDictionaryBackupCode(code: string, merge = true): boolean 
         camps: Array.isArray(incoming.camps) ? incoming.camps : [],
         units: Array.isArray(incoming.units) ? incoming.units : [],
         vehicleTypes: Array.isArray(incoming.vehicleTypes) ? incoming.vehicleTypes : [],
+        groups: Array.isArray(incoming.groups) ? incoming.groups.filter((x) => typeof x === 'string') : [],
         quick: incoming.quick && typeof incoming.quick === 'object' ? incoming.quick : {},
       });
       return true;
@@ -187,6 +189,7 @@ export function importDictionaryBackupCode(code: string, merge = true): boolean 
     merged.camps = Array.from(new Set([...(current.camps || []), ...(incoming.camps || [])]));
     merged.units = Array.from(new Set([...(current.units || []), ...(incoming.units || [])]));
     merged.vehicleTypes = Array.from(new Set([...(current.vehicleTypes || []), ...(incoming.vehicleTypes || [])]));
+    merged.groups = mergeUnique(current.groups || [], incoming.groups || []);
     const savedMap = new Map<string, SavedItemTemplate>();
     for (const t of [...(current.savedItems || []), ...(incoming.savedItems || [])]) {
       if (t?.id) savedMap.set(t.id, t);
@@ -562,4 +565,40 @@ export function getUnitOptions(dict: PersonalDictionary = getPersonalDictionary(
     ...dict.vehicles.map((v) => v.custodianUnit || ''),
     ...(dict.units || []),
   ]);
+}
+
+/** 👥 貼上團體／公差（只用在與會人員，不列長官／承辦人／車長／駕駛） */
+export function importGroups(names: string[]): { added: number; skipped: number } {
+  const dict = getPersonalDictionary();
+  const existing = dict.groups || [];
+  const fresh: string[] = [];
+  let skipped = 0;
+  for (const raw of cleanUnique(names)) {
+    if (existing.includes(raw)) skipped++;
+    else fresh.push(raw);
+  }
+  if (fresh.length) {
+    savePersonalDictionary({ ...dict, groups: [...fresh, ...existing] });
+  }
+  return { added: fresh.length, skipped };
+}
+
+export function removeGroupFromDict(name: string): void {
+  const dict = getPersonalDictionary();
+  savePersonalDictionary({
+    ...dict,
+    groups: (dict.groups || []).filter((g) => g !== name),
+  });
+}
+
+/** 把原本存錯在「個人名單」的公差／團體，一鍵搬到「團體／公差」 */
+export function movePersonToGroup(rankName: string): void {
+  const clean = rankName.trim();
+  if (!clean) return;
+  const dict = getPersonalDictionary();
+  const people = dict.people.filter((p) => p.rankName !== clean);
+  const groups = cleanUnique([clean, ...(dict.groups || [])]);
+  const quick = { ...(dict.quick || {}) };
+  quick.group = cleanUnique([clean, ...(quick.group || [])]).slice(0, QUICK_MAX);
+  savePersonalDictionary({ ...dict, people, groups, quick });
 }

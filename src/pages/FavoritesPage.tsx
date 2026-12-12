@@ -10,12 +10,15 @@ import {
   getUnitOptions,
   importCarry,
   importDictionaryBackupCode,
+  importGroups,
   importPeople,
   importPlaces,
   importVehicles,
   isVehicleComplete,
+  movePersonToGroup,
   removeArea,
   removeCarry,
+  removeGroupFromDict,
   removeLegacyDefaults,
   removePersonFromDict,
   removeSavedItem,
@@ -26,7 +29,9 @@ import {
 import type { PersonalDictionary } from '../types/schedule';
 import { copyText } from '../utils/clipboard';
 import {
+  looksLikeGroupEntry,
   parseCarryPaste,
+  parseGroupsPaste,
   parsePeoplePaste,
   parsePlacesPaste,
   parseVehiclesPaste,
@@ -279,10 +284,11 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
   const areas = getAreas(dict);
   const carry = getCarryCatalog(dict);
   const units = getUnitOptions(dict);
+  const groups = dict.groups || [];
   const spotCount = dict.locations.filter((l) => l.includes('－')).length;
 
   const tabs: { id: Tab; label: string; count: number }[] = [
-    { id: 'people', label: '👤 人員', count: dict.people.length },
+    { id: 'people', label: '👤 人員', count: dict.people.length + groups.length },
     { id: 'vehicles', label: '🚗 車輛', count: dict.vehicles.length },
     { id: 'locations', label: '📍 地點', count: areas.length + spotCount },
     { id: 'carry', label: '🎒 物品', count: carry.length },
@@ -388,51 +394,114 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
         </section>
       )}
 
-      {/* 人員 */}
+      {/* 人員：分成「區塊 1 個人名單」與「區塊 2 團體／公差」 */}
       {tab === 'people' && (
-        <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-          <PasteBox
-            id="fav-paste-people"
-            label="人員"
-            formatRule="級職姓名/單位/電話"
-            required="級職姓名"
-            ruleNote="用「/」隔開欄位，不用管空格；單位、電話可以省略不寫（一行一位）。"
-            example={'中尉王小明/甲單位/0912-345-678\n上士李大華/乙單位/0922-111-222\n下士陳小強'}
-            parse={(t) => parsePeoplePaste(t, units)}
-            renderRow={(r) => (
-              <>
-                <strong>{r.rankName}</strong>
-                <span className="text-slate-600">
-                  {r.unit ? `｜${r.unit}` : ''}
-                  {r.phone ? `｜📞${r.phone}` : ''}
-                </span>
-              </>
+        <div className="space-y-4">
+          {/* 區塊 1：個人名單 */}
+          <section aria-label="個人名單" className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+            <div className="space-y-0.5">
+              <h2 className="text-base font-extrabold text-slate-900">👤 區塊 1：個人名單（有寫姓名）</h2>
+              <p className="text-xs text-slate-600">
+                用在：<strong>主持長官、承辦人、車長、駕駛、與會人員</strong>。公差或人數（沒有寫名字的）請放到下方「區塊 2」。
+              </p>
+            </div>
+            <PasteBox
+              id="fav-paste-people"
+              label="個人名單"
+              formatRule="級職姓名/單位/電話"
+              required="級職姓名"
+              ruleNote="用「/」隔開欄位，不用管空格；單位、電話可以省略不寫（一行一位）。"
+              example={'中尉王小明/甲單位/0912-345-678\n上士李大華/乙單位/0922-111-222\n下士陳小強'}
+              parse={(t) => parsePeoplePaste(t, units)}
+              renderRow={(r) => (
+                <>
+                  <strong>{r.rankName}</strong>
+                  <span className="text-slate-600">
+                    {r.unit ? `｜${r.unit}` : ''}
+                    {r.phone ? `｜📞${r.phone}` : ''}
+                  </span>
+                </>
+              )}
+              onSave={(rows) => resultText(importPeople(rows))}
+            />
+            <SavedHeader title="已存個人名單（長官／承辦人／車長／駕駛／與會人員快選）" count={dict.people.length} />
+            {dict.people.length === 0 ? (
+              <Empty text="還沒有個人名單，點上方「套用範例直接改」最快" />
+            ) : (
+              <ul className="space-y-1.5">
+                {dict.people.map((p) => {
+                  const looksGroup = looksLikeGroupEntry(p.rankName);
+                  return (
+                    <ListRow key={p.rankName} label={p.rankName} onDelete={() => removePersonFromDict(p.rankName)}>
+                      <strong>{p.rankName}</strong>
+                      {p.unit && <span className="text-slate-600">｜{p.unit}</span>}
+                      {p.phone && (
+                        <a
+                          href={`tel:${p.phone.replace(/[^\d+#]/g, '')}`}
+                          className="ml-1 inline-flex min-h-[32px] items-center gap-0.5 font-mono text-sky-800 underline"
+                        >
+                          <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                          {p.phone}
+                        </a>
+                      )}
+                      {looksGroup && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-bold text-amber-800">這筆像公差／人數：</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              movePersonToGroup(p.rankName);
+                              flash(`已將「${p.rankName}」搬到團體／公差（不會再出現在長官／承辦人）`);
+                            }}
+                            className="inline-flex min-h-[36px] items-center rounded-lg bg-amber-100 px-2.5 text-xs font-extrabold text-amber-950 ring-1 ring-amber-300 hover:bg-amber-200"
+                          >
+                            移到下方「團體／公差」
+                          </button>
+                        </div>
+                      )}
+                    </ListRow>
+                  );
+                })}
+              </ul>
             )}
-            onSave={(rows) => resultText(importPeople(rows))}
-          />
-          <SavedHeader title="已存人員（新增行程時用快選顯示）" count={dict.people.length} />
-          {dict.people.length === 0 ? (
-            <Empty text="還沒有人員，點上方「套用範例直接改」最快" />
-          ) : (
-            <ul className="space-y-1.5">
-              {dict.people.map((p) => (
-                <ListRow key={p.rankName} label={p.rankName} onDelete={() => removePersonFromDict(p.rankName)}>
-                  <strong>{p.rankName}</strong>
-                  {p.unit && <span className="text-slate-600">｜{p.unit}</span>}
-                  {p.phone && (
-                    <a
-                      href={`tel:${p.phone.replace(/[^\d+#]/g, '')}`}
-                      className="ml-1 inline-flex min-h-[32px] items-center gap-0.5 font-mono text-sky-800 underline"
-                    >
-                      <Phone className="h-3.5 w-3.5" aria-hidden="true" />
-                      {p.phone}
-                    </a>
-                  )}
-                </ListRow>
-              ))}
-            </ul>
-          )}
-        </section>
+          </section>
+
+          {/* 區塊 2：團體／公差 */}
+          <section aria-label="團體與公差" className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4">
+            <div className="space-y-0.5">
+              <h2 className="text-base font-extrabold text-emerald-950">👥 區塊 2：團體／公差（沒有寫個人姓名）</h2>
+              <p className="text-xs text-emerald-900">
+                <strong>只用在「與會人員」快選</strong>，絕對不會出現在主持長官、承辦人、車長、駕駛。
+              </p>
+            </div>
+            <PasteBox
+              id="fav-paste-groups"
+              label="團體／公差"
+              formatRule="名稱 或 名稱*人數"
+              required="團體或公差名稱"
+              ruleNote="一行一筆，不用管空格；只出現在「與會人員」快選，不列長官與承辦人。"
+              example={'各單位主管\n各單位公差*2\n乙單位公差*9員'}
+              parse={parseGroupsPaste}
+              renderRow={(g) => <strong>{g}</strong>}
+              onSave={(rows) => {
+                const r = importGroups(rows);
+                return `已存入團體／公差：新增 ${r.added} 筆${r.skipped ? `（${r.skipped} 筆原本就有）` : ''}`;
+              }}
+            />
+            <SavedHeader title="已存團體／公差（只出現在與會人員快選）" count={groups.length} />
+            {groups.length === 0 ? (
+              <Empty text="還沒有團體／公差，點上方「套用範例直接改」即可建立" />
+            ) : (
+              <ul className="space-y-1.5">
+                {groups.map((g) => (
+                  <ListRow key={g} label={g} onDelete={() => removeGroupFromDict(g)}>
+                    <strong>👥 {g}</strong>
+                  </ListRow>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
       )}
 
       {/* 車輛 */}

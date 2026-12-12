@@ -7,6 +7,7 @@ import {
   getPersonalDictionary,
   getSpots,
   importCarry,
+  importGroups,
   importPeople,
   importPlaces,
   importVehicles,
@@ -23,7 +24,7 @@ import type { ItemKind, PersonalDictionary, QuickKey, SavedItemTemplate, Schedul
 import { checkCandidateConflicts, normalizePersonKey } from '../utils/conflictEngine';
 import { formatSingleItemToLine, getSmartLocationLabels } from '../utils/lineFormatter';
 import { takePendingPick, type FavPick } from '../utils/favBridge';
-import { formatCarry, normalizePlate, splitCarry } from '../utils/dictPaste';
+import { formatCarry, looksLikeGroupEntry, normalizePlate, splitCarry } from '../utils/dictPaste';
 import {
   clearTimeConfirmWarnings,
   computeEndTime,
@@ -469,16 +470,18 @@ const TagList: React.FC<{
 };
 
 
-/** 多人欄位（與會人員）：打字加入，或點快選加入；新名字會問要不要存到常用 */
+/** 多人欄位（與會人員）：可選「團體／公差」或「個人名單」快選，或直接輸入加入；新項目自動判斷存到哪一區 */
 const TagInput: React.FC<{
   id: string;
   values: string[];
   onChange: (next: string[]) => void;
   placeholder: string;
-  chips: Opt[];
+  groupChips: Opt[];
+  personChips: Opt[];
   isKnown: (v: string) => boolean;
-  onSaveNew?: (names: string[]) => void;
-}> = ({ id, values, onChange, placeholder, chips, isKnown, onSaveNew }) => {
+  onSavePeople: (names: string[]) => void;
+  onSaveGroups: (names: string[]) => void;
+}> = ({ id, values, onChange, placeholder, groupChips, personChips, isKnown, onSavePeople, onSaveGroups }) => {
   const [text, setText] = useState('');
   const [pending, setPending] = useState<string[]>([]);
   const add = (raw = text) => {
@@ -487,11 +490,29 @@ const TagInput: React.FC<{
     onChange(Array.from(new Set([...values, ...parts])));
     setText('');
     const unknown = parts.filter((p) => !isKnown(p));
-    if (unknown.length && onSaveNew) setPending(unknown);
+    if (unknown.length) setPending((prev) => Array.from(new Set([...prev, ...unknown])));
   };
+  const toggle = (v: string) => onChange(values.includes(v) ? values.filter((x) => x !== v) : [...values, v]);
+  const dropPending = (list: string[]) => setPending((prev) => prev.filter((x) => !list.includes(x)));
+
   const stillPending = pending.filter((p) => values.includes(p) && !isKnown(p));
+  const pendingGroups = stillPending.filter(looksLikeGroupEntry);
+  const pendingPeople = stillPending.filter((x) => !looksLikeGroupEntry(x));
+
   return (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
+      {groupChips.length > 0 && (
+        <div className="space-y-1">
+          <span className={subLabelCls}>👥 團體／公差快選（只出現在與會人員）</span>
+          <QuickChips label="團體／公差快選" options={groupChips} selected={values} onPick={toggle} />
+        </div>
+      )}
+      {personChips.length > 0 && (
+        <div className="space-y-1">
+          <span className={subLabelCls}>👤 個人快選</span>
+          <QuickChips label="與會人員個人快選" options={personChips} selected={values} onPick={toggle} />
+        </div>
+      )}
       <div className="flex gap-2">
         <input
           id={id}
@@ -515,22 +536,53 @@ const TagInput: React.FC<{
           加入
         </button>
       </div>
-      <QuickChips
-        label="與會人員快選"
-        options={chips}
-        selected={values}
-        onPick={(v) => onChange(values.includes(v) ? values.filter((x) => x !== v) : [...values, v])}
-      />
       <TagList values={values} onRemove={(i) => onChange(values.filter((_, idx) => idx !== i))} />
-      {stillPending.length > 0 && onSaveNew && (
+
+      {pendingGroups.length > 0 && (
         <SavePrompt
-          text={`「${stillPending.join('、')}」還沒在常用儲存，要存到常用人員嗎？`}
+          text={`「${pendingGroups.join('、')}」還沒在常用儲存，要存到「團體／公差」嗎？（只列與會人員，不會出現在長官／承辦人）`}
+          saveLabel="💾 存到團體／公差"
           onSave={() => {
-            onSaveNew(stillPending);
-            setPending([]);
+            onSaveGroups(pendingGroups);
+            dropPending(pendingGroups);
           }}
-          onSkip={() => setPending([])}
+          onSkip={() => dropPending(pendingGroups)}
         />
+      )}
+
+      {pendingPeople.length > 0 && (
+        <div role="status" className="space-y-1.5 rounded-xl bg-sky-50 px-3 py-2 ring-1 ring-sky-300">
+          <p className="text-sm font-bold text-sky-950">「{pendingPeople.join('、')}」還沒在常用儲存，要存到哪一區？</p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onSavePeople(pendingPeople);
+                dropPending(pendingPeople);
+              }}
+              className="min-h-[44px] rounded-xl bg-sky-700 px-3.5 text-sm font-extrabold text-white hover:bg-sky-800"
+            >
+              💾 存到個人名單
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSaveGroups(pendingPeople);
+                dropPending(pendingPeople);
+              }}
+              className="min-h-[44px] rounded-xl bg-emerald-700 px-3.5 text-sm font-extrabold text-white hover:bg-emerald-800"
+            >
+              👥 存到團體／公差
+            </button>
+            <button
+              type="button"
+              onClick={() => dropPending(pendingPeople)}
+              className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-bold text-slate-700"
+            >
+              這次就好
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -611,12 +663,15 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
   // ── 常用儲存衍生清單 ──
   const peopleNames = dict.people.map((p) => p.rankName);
+  const groupNames = dict.groups || [];
   const isKnownPerson = (n: string) => peopleNames.includes(n.trim());
+  const isKnownAttendee = (n: string) => peopleNames.includes(n.trim()) || groupNames.includes(n.trim());
   const toOpts = (list: string[]): Opt[] => list.map((x) => ({ value: x }));
   const hostChips = toOpts(quickList(dict, 'host', peopleNames));
   const convChips = toOpts(quickList(dict, 'convenor', peopleNames));
   const crewChips = toOpts(quickList(dict, 'crew', peopleNames));
   const attChips = toOpts(quickList(dict, 'attendee', peopleNames));
+  const groupChips = toOpts(quickList(dict, 'group', groupNames));
   const areas = getAreas(dict);
   const areaChips = toOpts(quickList(dict, 'area', areas));
   const spots = getSpots(area, dict);
@@ -800,9 +855,11 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   /** 存檔後記錄最近用過的快選（每欄最多 15 個，超過移除最舊） */
   const rememberQuick = (f: ScheduleItem) => {
     const vs = getVehicles(f);
+    const att = f.attendees || [];
     touchQuick('host', [f.host?.rankName || '']);
     touchQuick('convenor', [f.convenor?.rankName || '']);
-    touchQuick('attendee', f.attendees || []);
+    touchQuick('attendee', att.filter((x) => peopleNames.includes(x)));
+    touchQuick('group', att.filter((x) => groupNames.includes(x)));
     touchQuick('crew', vs.flatMap((v) => [v.commander, v.driver]));
     touchQuick('area', f.locations.map((l) => splitPlace(l).area));
     touchQuick('loc', vs.flatMap((v) => [v.assemblyPoint || '', v.destination || '']));
@@ -1211,18 +1268,24 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       </FieldCard>
 
       {/* 5 與會人員 */}
-      <FieldCard num={5} label="與會人員" htmlFor={`${uid}-att`} hint="點快選加入，或輸入後按加入（多位用「、」分隔）。">
+      <FieldCard num={5} label="與會人員" htmlFor={`${uid}-att`} hint="可點「團體／公差」或「個人」快選，或直接輸入後按加入（多位用「、」分隔）。">
         <TagInput
           id={`${uid}-att`}
           values={value.attendees || []}
           onChange={(next) => patch({ attendees: next })}
-          placeholder="例：各單位主管、上士李大華"
-          chips={attChips}
-          isKnown={isKnownPerson}
-          onSaveNew={(names) => {
+          placeholder="例：各單位公差*2、乙單位公差*9員、上士李大華"
+          groupChips={groupChips}
+          personChips={attChips}
+          isKnown={isKnownAttendee}
+          onSavePeople={(names) => {
             importPeople(names.map((n) => ({ rankName: n })));
             touchQuick('attendee', names);
-            showFlash(`已存到常用人員：${names.join('、')}`);
+            showFlash(`已存到個人名單：${names.join('、')}`);
+          }}
+          onSaveGroups={(names) => {
+            importGroups(names);
+            touchQuick('group', names);
+            showFlash(`已存到團體／公差：${names.join('、')}`);
           }}
         />
       </FieldCard>

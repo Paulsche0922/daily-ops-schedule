@@ -163,12 +163,14 @@ export interface PersonalDictionary {
   camps?: string[];  // 🗂 下拉選項：營區（一行一個，預設空白）
   units?: string[];  // 🗂 下拉選項：單位（一行一個，預設空白）
   vehicleTypes?: string[]; // 🗂 下拉選項：車型（一行一個，預設空白）
+  /** 👥 團體／公差（不具名人數或單位，如「各單位公差*2」；只用在與會人員，不列長官／承辦人／車長／駕駛） */
+  groups?: string[];
   /** ⚡ 快選（各欄位最近用過，最多 15 個，超過自動移除最舊） */
   quick?: Partial<Record<QuickKey, string[]>>;
 }
 
-/** 快選欄位：主持長官、承辦人、與會人員、車長駕駛、地區營區、集合／前往地點、物品 */
-export type QuickKey = 'host' | 'convenor' | 'attendee' | 'crew' | 'area' | 'loc' | 'carry';
+/** 快選欄位：主持長官、承辦人、與會人員（個人）、與會人員（團體／公差）、車長駕駛、地區營區、集合／前往地點、物品 */
+export type QuickKey = 'host' | 'convenor' | 'attendee' | 'group' | 'crew' | 'area' | 'loc' | 'carry';
 
 // 輔助業務型別（範本、軟積木、衝突警示、LINE 解析預覽、系統設定）
 export interface ScenarioSnippet {
