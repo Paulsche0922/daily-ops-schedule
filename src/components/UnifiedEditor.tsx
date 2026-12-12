@@ -6,7 +6,6 @@ import {
   getCarryCatalog,
   getPersonalDictionary,
   getSpots,
-  getUnitOptions,
   importCarry,
   importPeople,
   importPlaces,
@@ -138,7 +137,6 @@ const QuickField: React.FC<{
   value: string;
   onChange: (v: string) => void;
   chips: Opt[];
-  allValues: string[];
   isKnown: (v: string) => boolean;
   onSave?: (v: string) => void;
   saveWhat: string;
@@ -155,7 +153,6 @@ const QuickField: React.FC<{
   value,
   onChange,
   chips,
-  allValues,
   isKnown,
   onSave,
   saveWhat,
@@ -256,7 +253,6 @@ const QuickField: React.FC<{
               commit();
             }
           }}
-          list={allValues.length ? `${id}-dl` : undefined}
           autoComplete="off"
           enterKeyHint="done"
           aria-invalid={invalid || undefined}
@@ -279,14 +275,6 @@ const QuickField: React.FC<{
           加入
         </button>
       </div>
-
-      {allValues.length > 0 && (
-        <datalist id={`${id}-dl`}>
-          {allValues.map((x) => (
-            <option key={x} value={x} />
-          ))}
-        </datalist>
-      )}
       {visibleChips.length === 0 && emptyHint && <p className="text-xs text-slate-500">{emptyHint}</p>}
       {showPrompt && onSave && (
         <SavePrompt
@@ -637,7 +625,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   const locChips = toOpts(quickList(dict, 'loc', locDirectory));
   const isKnownLoc = (l: string) => isKnownPlace(l, dict) || value.locations.includes(l.trim());
   const carryCatalog = getCarryCatalog(dict);
-  const units = getUnitOptions(dict);
   const savePerson = (name: string, key: QuickKey, extra: { unit?: string; phone?: string } = {}) => {
     importPeople([{ rankName: name, ...extra }]);
     touchQuick(key, [name]);
@@ -873,16 +860,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       }}
       className="space-y-3"
     >
-      <datalist id={`${uid}-units`}>
-        {units.map((u) => (
-          <option key={u} value={u} />
-        ))}
-      </datalist>
-      <datalist id={`${uid}-areas`}>
-        {areas.map((a) => (
-          <option key={a} value={a} />
-        ))}
-      </datalist>
 
       {/* 類型＋名稱 */}
       <section className="space-y-3 rounded-2xl border-2 border-slate-900 bg-white p-4 shadow-card">
@@ -1103,7 +1080,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                   addFromAreaInput();
                 }
               }}
-              list={`${uid}-areas`}
               autoComplete="off"
               enterKeyHint="done"
               placeholder="例：甲營區 或 甲營區/中山室 或 某某車站"
@@ -1161,7 +1137,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           value={value.host?.rankName || ''}
           onChange={(n) => patch({ host: { ...value.host, rankName: n } })}
           chips={hostChips}
-          allValues={peopleNames}
           isKnown={isKnownPerson}
           onSave={(n) => savePerson(n, 'host')}
           saveWhat="人員"
@@ -1181,7 +1156,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             value={value.convenor?.rankName || ''}
             onChange={onConvenorName}
             chips={convChips}
-            allValues={peopleNames}
             isKnown={isKnownPerson}
             onSave={(n) =>
               savePerson(n, 'convenor', {
@@ -1202,7 +1176,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             <input
               id={`${uid}-conv-unit`}
               type="text"
-              list={`${uid}-units`}
               autoComplete="off"
               value={value.convenor?.unit || ''}
               onChange={(e) => setConvenor({ unit: e.target.value || undefined })}
@@ -1497,7 +1470,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                           <input
                             id={`${v.id}-unit`}
                             type="text"
-                            list={`${uid}-units`}
                             value={v.custodianUnit}
                             onChange={(e) => updateVehicle(idx, { custodianUnit: e.target.value, operatingUnit: e.target.value })}
                             autoComplete="off"
@@ -1539,7 +1511,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                         value={v.commander}
                         onChange={(n) => updateVehicle(idx, { commander: n })}
                         chips={crewChips}
-                        allValues={peopleNames}
                         isKnown={isKnownPerson}
                         onSave={(n) => savePerson(n, 'crew')}
                         saveWhat="人員"
@@ -1560,7 +1531,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                         value={v.driver}
                         onChange={(n) => updateVehicle(idx, { driver: n })}
                         chips={crewChips}
-                        allValues={peopleNames}
                         isKnown={isKnownPerson}
                         onSave={(n) => savePerson(n, 'crew')}
                         saveWhat="人員"
@@ -1590,7 +1560,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                         value={v.assemblyPoint || ''}
                         onChange={(l) => updateVehicle(idx, { assemblyPoint: l })}
                         chips={locChips}
-                        allValues={locDirectory}
                         isKnown={isKnownLoc}
                         onSave={savePlace}
                         saveWhat="地點"
@@ -1609,7 +1578,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                         value={v.destination || ''}
                         onChange={(l) => updateVehicle(idx, { destination: l })}
                         chips={locChips}
-                        allValues={locDirectory}
                         isKnown={isKnownLoc}
                         onSave={savePlace}
                         saveWhat="地點"

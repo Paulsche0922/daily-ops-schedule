@@ -78,9 +78,25 @@ export function getSmartLocationLabels(locations: string[]): string[] {
     });
 }
 
+/** 依車型統計派車數量：例「中戰1、輕車1」；都沒寫車型時回傳「2車」 */
+function formatVehicleSummary(vehicles: { vehicleType?: string }[]): string {
+  const counts = new Map<string, number>();
+  for (const v of vehicles) {
+    const raw = (v.vehicleType || '').trim();
+    const key = raw && raw !== '無' ? raw : '';
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const hasNamed = Array.from(counts.keys()).some((k) => k !== '');
+  if (!hasNamed) return `${vehicles.length}車`;
+  return Array.from(counts.entries())
+    .map(([k, n]) => `${k || '車輛'}${n}`)
+    .join('、');
+}
+
 /**
- * 單筆行程轉 LINE 標準純文字（v3 統一欄位格式）
- * 固定順序：時間、地點、主持長官、承辦人、與會人員、攜帶物品、派車、備註
+ * 單筆行程轉 LINE 標準純文字（v6.2 精簡排版）
+ * 第一行：圖示＋時間 標題📍地點
+ * 後續：主持長官、承辦人、與會人員、攜帶物品、派車（依車型計數）、📝備註
  * 未填或只有「無」的欄位整行省略；不輸出持續時間
  */
 export function formatSingleItemToLine(
@@ -106,9 +122,8 @@ export function formatSingleItemToLine(
   };
   const listText = (arr: string[]) => arr.map((x) => x.trim()).filter(has).join('、');
 
-  lines.push(`${num}${icon}【${u.kindLabel}】${displayTitle}`);
-  lines.push(`🕘時間：${u.timeLabel}`);
-  if (has(locText)) lines.push(`📍地點：${locText}`);
+  const locPart = has(locText) ? `📍${locText}` : '';
+  lines.push(`${num}${icon}${u.timeLabel} ${displayTitle}${locPart}`);
   if (has(u.host)) lines.push(`🎖主持長官：${u.host.trim()}`);
 
   let convenor = u.convenorName.trim();
@@ -122,12 +137,12 @@ export function formatSingleItemToLine(
   const carryText = listText(u.carryItems);
   if (carryText) lines.push(`🎒攜帶物品：${carryText}`);
 
-  // 🚗派車：只有需要派車才輸出；不需要時整行省略
+  // 🚗派車：只有需要派車才輸出；依車型統計台數（例：中戰1、輕車1）
   if (u.needVehicle) {
     if (u.vehicles.length === 0) {
       lines.push('🚗派車：需要（車號待補）');
     } else {
-      lines.push(`🚗派車：需要（${u.vehicles.length}車）`);
+      lines.push(`🚗派車：${formatVehicleSummary(u.vehicles)}`);
       for (const v of u.vehicles) {
         const cmdPhone = options.includePhone && v.commanderPhone ? `(${v.commanderPhone})` : '';
         const drvPhone = options.includePhone && v.driverPhone ? `(${v.driverPhone})` : '';
@@ -149,11 +164,11 @@ export function formatSingleItemToLine(
     }
   }
 
-  // 📝 備註（選填、多行）：有填才輸出，固定放在該筆末尾
+  // 📝 備註（選填、多行）：有填才輸出，固定放在該筆末尾，直接 📝內容
   const remark = remarkOf(item);
   if (has(remark)) {
     const rLines = remark.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    rLines.forEach((l, i) => lines.push(i === 0 ? `📝備註：${l}` : `　${l}`));
+    rLines.forEach((l, i) => lines.push(i === 0 ? `📝${l}` : `　${l}`));
   }
 
   return lines.join('\n');

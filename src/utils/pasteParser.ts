@@ -566,7 +566,7 @@ function applySegment(d: Draft, seg: Segment, baseDate: string) {
   }
 }
 
-/** 處理「標題行」：取出編號、類型、日期、時間，其餘當作名稱 */
+/** 處理「標題行」：取出編號、類型、日期、時間、行內 📍地點，其餘當作名稱 */
 function applyHeaderText(d: Draft, text: string, baseDate: string) {
   const e = d.entry;
   let t = text;
@@ -579,6 +579,16 @@ function applyHeaderText(d: Draft, text: string, baseDate: string) {
   if (!e.kindExplicit && /📌/.test(t)) {
     e.kind = 'meeting';
     e.kindExplicit = true;
+  } else if (!e.kindExplicit && /📋/.test(t)) {
+    e.kind = 'task';
+    e.kindExplicit = true;
+  }
+  // 行內 📍地點（例：📋1310-1710 運送物資📍某某市火車站）
+  const locIdx = t.indexOf('📍');
+  if (locIdx >= 0) {
+    const locRaw = t.slice(locIdx + '📍'.length).replace(/^地點[：:]\s*/, '').trim();
+    t = t.slice(0, locIdx);
+    if (locRaw) applySegment(d, { key: 'location', value: locRaw }, baseDate);
   }
   t = stripEmoji(t);
   const dm = matchDate(t, baseDate);
@@ -703,6 +713,14 @@ export function parsePastedSchedule(
         (current as Draft).entry.raw.push(trimmed);
         continue;
       }
+    }
+
+    // 我們自己的備註行「📝1231」（省略「備註：」時也要歸屬上一筆）
+    if (current && /^📝/u.test(trimmed) && !/^(?:備註|注意事項|附註|說明)[：:]/.test(plain)) {
+      const note = trimmed.replace(/^📝\s*/u, '').trim();
+      if (note && note !== '無') (current as Draft).entry.remarkLines.push(note);
+      (current as Draft).entry.raw.push(trimmed);
+      continue;
     }
 
     const numMatch = trimmed.match(NUMBERING_RE);
