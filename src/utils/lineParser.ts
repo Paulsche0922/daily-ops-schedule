@@ -263,7 +263,7 @@ export function parseLineScheduleText(rawText: string, fallbackDate: string): Pa
       continue;
     }
 
-    // 2. 衛哨四班行（如 22-24一兵游泓哲）嚴禁誤切新卡，直接結構化為衛哨班次
+    // 2. 衛哨四班行（如 22-24一兵陳小強）嚴禁誤切新卡，直接結構化為衛哨班次
     const guardMatch = line.match(GUARD_SLOT_REGEX);
     if (guardMatch) {
       if (currentCard.guardShifts.length === 0) {
@@ -291,7 +291,7 @@ export function parseLineScheduleText(rawText: string, fallbackDate: string): Pa
       continue;
     }
 
-    // 3. 車隊分組子標題（如 成功彈庫（繳實彈） 或 🔸成功彈庫（繳實彈））
+    // 3. 車隊分組子標題（如 某某倉庫（繳實彈） 或 🔸某某倉庫（繳實彈））
     if (
       (line.startsWith('🔸') || /(彈庫|靶場|車隊|梯次).*?[（(].+[)）]$/.test(line)) &&
       !PLATE_INLINE_REGEX.test(line)
@@ -325,8 +325,8 @@ export function parseLineScheduleText(rawText: string, fallbackDate: string): Pa
         }
       }
 
-      let custodianUnit = '營部連';
-      let operatingUnit = '營部連';
+      let custodianUnit = '';
+      let operatingUnit = '';
       const dualUnitMatch = line.match(/([\u4e00-\u9fa5]{2,4})出車[／/]([\u4e00-\u9fa5]{2,4})執行/);
       if (dualUnitMatch) {
         custodianUnit = dualUnitMatch[1];
@@ -434,7 +434,7 @@ export function parseLineScheduleText(rawText: string, fallbackDate: string): Pa
       }
       const cleanQuota = body.replace(/[（(]包含車長駕駛[)）]/g, '').trim();
       let matchedUnitCount = false;
-      for (const u of ['營部連', '砲一連', '砲二連', '砲三連']) {
+      for (const u of [] as string[]) {
         const um = cleanQuota.match(new RegExp(`${u}\\s*(\\d+)\\s*[員人名]`));
         if (um) {
           currentCard.manpower.unitCounts[u] = Number(um[1]);
@@ -470,7 +470,7 @@ export function parseLineScheduleText(rawText: string, fallbackDate: string): Pa
       continue;
     }
 
-    // 其餘附屬行（含 ⚠️、🖍、🧊、💠、🔰 或午休分流時段 1100-1130營部連...）全部安全歸入當前卡片 extraNotes！
+    // 其餘附屬行（含 ⚠️、🖍、🧊、💠、🔰 或午休分流時段 1100-1130甲單位...）全部安全歸入當前卡片 extraNotes！
     const noteIconMatch = line.match(/^(⚠️|🖍|🧊|💠|🔰)\s*(.*)$/u);
     if (noteIconMatch) {
       currentCard.extraNotes.push({
@@ -505,7 +505,7 @@ export function parseLineScheduleText(rawText: string, fallbackDate: string): Pa
       }
     }
 
-    // 偵測 extraNotes 中早於 startTime 的隱藏四碼時間（例：⚠️營部連備車，0550營前就位完畢）
+    // 偵測 extraNotes 中早於 startTime 的隱藏四碼時間（例：⚠️甲單位備車，0550營前就位完畢）
     for (const note of item.extraNotes) {
       const timeMatches = [...note.text.matchAll(/(?<![-\d])([01]\d[0-5]\d|2[0-3][0-5]\d)(?![-\d])/g)];
       for (const tm of timeMatches) {
@@ -528,7 +528,7 @@ export function parseLineScheduleText(rawText: string, fallbackDate: string): Pa
     }
   }
 
-  // 同日近似人名筆誤偵測（階級相同、字數相同且編輯距離為 1，如 中士趙緯襦 vs 中士趙瑋襦）
+  // 同日近似人名筆誤偵測（階級相同、字數相同且編輯距離為 1，如 中士林小華 vs 中士林小樺）
   const rankNameCounts = new Map<string, { rank: string; pureName: string; full: string; count: number }>();
   const serialized = items.map((it) => JSON.stringify(it)).join('\n');
   for (const m of serialized.matchAll(RANK_NAME_SCAN_REGEX)) {

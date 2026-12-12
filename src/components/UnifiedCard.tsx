@@ -196,9 +196,19 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
                       {v.icon}
                       {v.plate}
                     </span>
-                    {v.custodianUnit ? `｜${v.custodianUnit}保管` : ''}
+                    {v.custodianUnit ? `｜${v.custodianUnit}` : ''}
                     {v.commander ? `｜車長 ${v.commander}` : ''}
                     {v.driver ? `｜駕駛 ${v.driver}` : ''}
+                    {v.assemblyPoint || v.destination ? (
+                      <span className="block text-slate-600">
+                        {[
+                          v.assemblyPoint ? `集結上車：${v.assemblyPoint}` : '',
+                          v.destination ? `前往：${v.destination}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ➡️ ')}
+                      </span>
+                    ) : null}
                   </li>
                 ))}
               </ul>

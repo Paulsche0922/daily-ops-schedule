@@ -1,5 +1,4 @@
 import dayjs from 'dayjs';
-import { UNIT_LIST } from '../data/defaultSeeds';
 import type { ItemKind, ScheduleItem, VehicleEntry } from '../types/schedule';
 import {
   buildTimeConfirmWarnings,
@@ -387,20 +386,39 @@ function emptyEntry(order: number, date: string, dateFromText: boolean): ParsedE
   };
 }
 
-const CAMP_PREFIX_RE = /^(南埔營區|復興北營區|大埔營區|內灣營區|營外地區)\s*[－\-—:：]\s*(.+)$/;
+/** 解析時參考的下拉選項（來自「常用儲存 → 下拉選項」；不內建任何單位或營區） */
+export interface PasteParseOptions {
+  units?: string[];
+  camps?: string[];
+}
+let optUnits: string[] = [];
+let optCamps: string[] = [];
+function escapeRe(x: string): string {
+  return x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+/** 「營區－位置」：已設定的營區可用各種分隔符；未設定的一律以全形「－」判斷 */
+function matchCampPrefix(p: string): { prefix: string; spot: string } | null {
+  const camps = optCamps.filter(Boolean).sort((a, b) => b.length - a.length);
+  if (camps.length) {
+    const m = p.match(new RegExp(`^(${camps.map(escapeRe).join('|')})\\s*[－\\-—:：]\\s*(.+)$`));
+    if (m) return { prefix: m[1], spot: m[2].trim() };
+  }
+  const g = p.match(/^(.{1,12}?)\s*－\s*(.+)$/);
+  return g ? { prefix: g[1].trim(), spot: g[2].trim() } : null;
+}
 function parseLocations(text: string): { list: string[]; route: boolean } {
   const route = /➡️|➡|→|⇒|>/.test(text);
   const parts = text
     .split(route ? /\s*(?:➡️|➡|→|⇒|>)\s*/ : /[、，,；;]/)
     .map((s) => stripEmoji(s).trim())
     .filter((s) => s && !EMPTY_VALUES.has(s));
-  // 反向還原「同營區省略前綴」：南埔營區－A、B → 南埔營區－A、南埔營區－B
+  // 反向還原「同營區省略前綴」：甲營區－A、B → 甲營區－A、甲營區－B
   let lastPrefix = '';
   const list = parts.map((p) => {
-    const m = p.match(CAMP_PREFIX_RE);
+    const m = matchCampPrefix(p);
     if (m) {
-      lastPrefix = m[1];
-      return `${m[1]}－${m[2].trim()}`;
+      lastPrefix = m.prefix;
+      return `${m.prefix}－${m.spot}`;
     }
     return lastPrefix ? `${lastPrefix}－${p}` : p;
   });
@@ -418,7 +436,7 @@ function parsePerson(text: string): { name: string; unit: string; phone: string 
   }
   t = t.replace(/[（(]\s*[）)]/g, '').replace(/[（(]\s*$/, '').trim();
   let unit = '';
-  for (const u of [...UNIT_LIST].sort((x, y) => y.length - x.length)) {
+  for (const u of [...optUnits].filter(Boolean).sort((x, y) => y.length - x.length)) {
     if (t.startsWith(`${u} `) || t.startsWith(`${u}　`) || (t.startsWith(u) && t.length > u.length + 1)) {
       unit = u;
       t = t.slice(u.length).trim();
@@ -433,7 +451,13 @@ function parseVehicleLine(text: string, idSeed: number): VehicleEntry | null {
   const pm = text.match(PLATE_RE);
   if (!pm) return null;
   const plate = pm[1].replace(/\s/g, '').replace('－', '-').toUpperCase();
-  const unit = text.match(/([\p{Script=Han}\w]{2,8}?)保管/u)?.[1] || '';
+  // 管理單位：舊格式「X保管」，或新格式「車號｜單位｜車長：…」的第二段
+  let unit = text.match(/([\p{Script=Han}\w]{2,8}?)保管/u)?.[1] || '';
+  if (!unit) {
+    const segs = text.split(/[｜|]/).map((x) => x.trim());
+    const second = segs[1] || '';
+    if (second && !/車長|駕駛|集結|前往/.test(second) && second.length <= 12) unit = second;
+  }
   const cmd = text.match(/車長[：:\s]*([^｜|，,、\s]+)/)?.[1] || '';
   const drv = text.match(/駕駛[：:\s]*([^｜|，,、\s]+)/)?.[1] || '';
   return {
@@ -441,8 +465,8 @@ function parseVehicleLine(text: string, idSeed: number): VehicleEntry | null {
     icon: /🚛|大車|卡車|3\.5T|大貨/.test(text) ? '🚛' : '🚗',
     plate,
     purpose: '',
-    custodianUnit: unit || '營部連',
-    operatingUnit: unit || '營部連',
+    custodianUnit: unit,
+    operatingUnit: unit,
     commander: cmd.replace(/\(.*\)|（.*）/, ''),
     driver: drv.replace(/\(.*\)|（.*）/, ''),
   };
@@ -578,7 +602,14 @@ function applyHeaderText(d: Draft, text: string, baseDate: string) {
   else if (title) e.remarkLines.push(title);
 }
 
-export function parsePastedSchedule(text: string, defaultDate: string, today = dayjs().format('YYYY-MM-DD')): PasteParseResult {
+export function parsePastedSchedule(
+  text: string,
+  defaultDate: string,
+  today = dayjs().format('YYYY-MM-DD'),
+  options: PasteParseOptions = {}
+): PasteParseResult {
+  optUnits = options.units || [];
+  optCamps = options.camps || [];
   const rawLines = text.replace(/\r\n?/g, '\n').split('\n').map(normalizeLine);
   const ignoredLines: string[] = [];
 
@@ -634,7 +665,19 @@ export function parsePastedSchedule(text: string, defaultDate: string, today = d
     }
     inRoster = false;
 
-    // 我們自己的派車明細行「　▫️🚗軍3-24146｜營部連保管｜車長：…」
+    // 我們自己的派車續行「　　集結上車：A ➡️ 前往：B」→ 歸到上一台車
+    if (current && (current as Draft).entry.vehicles.length && /^(集結上車|前往)[：:]/.test(plain)) {
+      const vs = (current as Draft).entry.vehicles;
+      const last = vs[vs.length - 1];
+      const asm = plain.match(/集結上車[：:]\s*(.+?)(?:\s*(?:➡️|➡|→)?\s*前往[：:]|$)/u)?.[1]?.trim();
+      const dest = plain.match(/前往[：:]\s*(.+)$/u)?.[1]?.trim();
+      if (asm) last.assemblyPoint = asm;
+      if (dest) last.destination = dest;
+      (current as Draft).entry.raw.push(trimmed);
+      continue;
+    }
+
+    // 我們自己的派車明細行「　▫️🚗AB-1234｜甲單位｜車長：…」
     if (current && /^[▫️▪️\s]*[🚗🚛]/u.test(trimmed) && PLATE_RE.test(trimmed)) {
       const veh = parseVehicleLine(trimmed, (current as Draft).entry.order);
       if (veh) {

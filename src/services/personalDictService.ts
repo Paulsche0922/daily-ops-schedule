@@ -8,13 +8,16 @@ function notify(): void {
   listeners.forEach((cb) => cb());
 }
 
+function freshDefaults(): PersonalDictionary {
+  return JSON.parse(JSON.stringify(DEFAULT_PERSONAL_DICTIONARY)) as PersonalDictionary;
+}
+
 export function getPersonalDictionary(): PersonalDictionary {
-  if (typeof window === 'undefined') return DEFAULT_PERSONAL_DICTIONARY;
+  if (typeof window === 'undefined') return freshDefaults();
   try {
     const raw = window.localStorage.getItem(DICT_STORAGE_KEY);
     if (!raw) {
-      window.localStorage.setItem(DICT_STORAGE_KEY, JSON.stringify(DEFAULT_PERSONAL_DICTIONARY));
-      return DEFAULT_PERSONAL_DICTIONARY;
+      return freshDefaults();
     }
     const parsed = JSON.parse(raw) as Partial<PersonalDictionary>;
     return {
@@ -26,9 +29,11 @@ export function getPersonalDictionary(): PersonalDictionary {
         ? parsed.materialsAndRules
         : DEFAULT_PERSONAL_DICTIONARY.materialsAndRules,
       savedItems: Array.isArray(parsed.savedItems) ? parsed.savedItems : DEFAULT_PERSONAL_DICTIONARY.savedItems || [],
+      camps: Array.isArray(parsed.camps) ? parsed.camps.filter((x) => typeof x === 'string') : [],
+      units: Array.isArray(parsed.units) ? parsed.units.filter((x) => typeof x === 'string') : [],
     };
   } catch {
-    return DEFAULT_PERSONAL_DICTIONARY;
+    return freshDefaults();
   }
 }
 
@@ -156,6 +161,8 @@ export function importDictionaryBackupCode(code: string, merge = true): boolean 
         uniforms: Array.isArray(incoming.uniforms) ? incoming.uniforms : [],
         materialsAndRules: Array.isArray(incoming.materialsAndRules) ? incoming.materialsAndRules : [],
         savedItems: Array.isArray(incoming.savedItems) ? incoming.savedItems : [],
+        camps: Array.isArray(incoming.camps) ? incoming.camps : [],
+        units: Array.isArray(incoming.units) ? incoming.units : [],
       });
       return true;
     }
@@ -171,6 +178,8 @@ export function importDictionaryBackupCode(code: string, merge = true): boolean 
     merged.locations = mergeUnique(current.locations, incoming.locations);
     merged.uniforms = mergeUnique(current.uniforms, incoming.uniforms);
     merged.materialsAndRules = mergeUnique(current.materialsAndRules, incoming.materialsAndRules);
+    merged.camps = Array.from(new Set([...(current.camps || []), ...(incoming.camps || [])]));
+    merged.units = Array.from(new Set([...(current.units || []), ...(incoming.units || [])]));
     const savedMap = new Map<string, SavedItemTemplate>();
     for (const t of [...(current.savedItems || []), ...(incoming.savedItems || [])]) {
       if (t?.id) savedMap.set(t.id, t);
@@ -200,5 +209,27 @@ export function upsertSavedItem(template: SavedItemTemplate): void {
 export function removeSavedItem(id: string): void {
   const dict = getPersonalDictionary();
   dict.savedItems = (dict.savedItems || []).filter((t) => t.id !== id);
+  savePersonalDictionary(dict);
+}
+
+/** 將多行文字拆成清單：一行一個、去前後空白、去空行、去重複（保留原順序） */
+export function parseOptionLines(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const clean = line.replace(/^[\s•・\-*、，,]+/, '').trim();
+    if (clean && !out.includes(clean)) out.push(clean);
+  }
+  return out;
+}
+
+/** 🗂 下拉選項：整批覆寫營區或單位清單（只影響本機這一份清單） */
+export function setDictOptionList(key: 'camps' | 'units', list: string[]): void {
+  const dict = getPersonalDictionary();
+  const out: string[] = [];
+  for (const raw of list) {
+    const clean = raw.trim();
+    if (clean && !out.includes(clean)) out.push(clean);
+  }
+  dict[key] = out;
   savePersonalDictionary(dict);
 }

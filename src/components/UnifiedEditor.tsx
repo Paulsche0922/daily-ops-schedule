@@ -1,6 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp, Plus, Star, Trash2, X } from 'lucide-react';
-import { CAMP_AREA_PREFIXES, UNIT_LIST, type CampAreaPrefix } from '../data/defaultSeeds';
 import {
   addStringItemToDict,
   getPersonalDictionary,
@@ -30,7 +29,20 @@ const inputCls =
 const addBtnCls =
   'inline-flex min-h-[48px] shrink-0 items-center gap-1 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-800';
 
-const CAMP_PREFIX_RE = /^(南埔營區|復興北營區|大埔營區|內灣營區|營外地區)\s*[－\-—:：]/;
+/** 依「常用儲存 → 下拉選項」的營區清單動態比對「營區－位置」前綴 */
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+function buildCampPrefixRe(camps: string[]): RegExp | null {
+  const list = camps.map((c) => c.trim()).filter(Boolean).sort((a, b) => b.length - a.length);
+  if (list.length === 0) return null;
+  return new RegExp(`^(${list.map(escapeRe).join('|')})\\s*[－\\-—:：]\\s*`);
+}
+/** 下拉選單：清單＋目前值（目前值不在清單時仍保留，避免被清掉） */
+function withCurrent(list: string[], current?: string): string[] {
+  const c = (current || '').trim();
+  return c && !list.includes(c) ? [...list, c] : list;
+}
 function isImeComposing(e: React.KeyboardEvent): boolean {
   return e.nativeEvent.isComposing || e.keyCode === 229;
 }
@@ -55,8 +67,8 @@ function blankVehicle(partial: Partial<VehicleEntry> = {}): VehicleEntry {
     icon: '🚗',
     plate: '',
     purpose: '',
-    custodianUnit: '營部連',
-    operatingUnit: '營部連',
+    custodianUnit: '',
+    operatingUnit: '',
     commander: '',
     driver: '',
     ...partial,
@@ -80,6 +92,8 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
       plate: x.plate.trim().toUpperCase(),
       commander: x.commander.trim(),
       driver: x.driver.trim(),
+      assemblyPoint: (x.assemblyPoint || '').trim() || undefined,
+      destination: (x.destination || '').trim() || undefined,
       operatingUnit: x.operatingUnit || x.custodianUnit,
     }));
   const icon =
@@ -271,7 +285,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 }) => {
   const uid = useId();
   const [dict, setDict] = useState<PersonalDictionary>(() => getPersonalDictionary());
-  const [camp, setCamp] = useState<CampAreaPrefix>('南埔營區');
+  const [camp, setCamp] = useState('');
   const [spot, setSpot] = useState('');
   const [showPreview, setShowPreview] = useState(true);
   const [autoLearn, setAutoLearn] = useState(true);
@@ -305,12 +319,16 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   };
 
   // ── 地點 ──
-  const addLocation = (raw: string, forceCamp?: CampAreaPrefix | null) => {
+  const campOptions = dict.camps || [];
+  const unitOptions = dict.units || [];
+  const campRe = buildCampPrefixRe(campOptions);
+  const addLocation = (raw: string, forceCamp?: string | null) => {
     const clean = raw.trim();
     if (!clean) return;
     const prefix = forceCamp === null ? '' : (forceCamp ?? camp);
-    const canonical = CAMP_PREFIX_RE.test(clean)
-      ? clean.replace(/\s*[－\-—:：]\s*/, '－')
+    const m = campRe ? clean.match(campRe) : null;
+    const canonical = m
+      ? `${m[1]}－${clean.slice(m[0].length).trim()}`
       : prefix
         ? `${prefix}－${clean}`
         : clean;
@@ -485,14 +503,16 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     new Set(
       dict.locations
         .map((l) => {
-          const m = l.match(CAMP_PREFIX_RE);
+          const m = campRe ? l.match(campRe) : null;
           if (m) return m[1] === camp ? l.slice(m[0].length).trim() : '';
-          return camp === '營外地區' ? l : '';
+          return camp === '' ? l : '';
         })
         .filter(Boolean)
     )
   );
   const carrySuggestions = Array.from(new Set([...dict.materialsAndRules, ...dict.uniforms]));
+  // 派車「集結上車／前往」：常用地點＋這筆已填地點都可選，也可自填
+  const allLocSuggestions = Array.from(new Set([...dict.locations, ...value.locations]));
 
   return (
     <form
@@ -513,12 +533,17 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       </datalist>
       <datalist id={`${uid}-vehicles`}>
         {dict.vehicles.map((v) => (
-          <option key={v.plate} value={v.plate}>{`${v.custodianUnit}保管`}</option>
+          <option key={v.plate} value={v.plate}>{v.custodianUnit || ''}</option>
         ))}
       </datalist>
       <datalist id={`${uid}-spots`}>
         {campSpots.map((sp) => (
           <option key={sp} value={sp} />
+        ))}
+      </datalist>
+      <datalist id={`${uid}-allLocs`}>
+        {allLocSuggestions.map((l) => (
+          <option key={l} value={l} />
         ))}
       </datalist>
       <datalist id={`${uid}-carry`}>
@@ -569,7 +594,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             required
             value={value.title}
             onChange={(e) => patch({ title: e.target.value })}
-            placeholder={kind === 'meeting' ? '例：營務會報、演訓協調會' : '例：成功彈庫繳彈、環境整理'}
+            placeholder={kind === 'meeting' ? '例：週工作協調會' : '例：物資運送、環境整理'}
             className={inputCls}
           />
         </div>
@@ -618,7 +643,15 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       </FieldCard>
 
       {/* 2 地點 */}
-      <FieldCard num={2} label="地點" hint="先選營區，再填營區內的精準位置；營外地點直接選「營外地區」自填。">
+      <FieldCard
+        num={2}
+        label="地點"
+        hint={
+          campOptions.length > 0
+            ? '可先選營區，再填營區內的精準位置；不選營區就直接自填完整地點。'
+            : '直接填完整地點。營區下拉選項請到「常用儲存 → 下拉選項」設定。'
+        }
+      >
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-[10rem_1fr_auto]">
           <div>
             <label htmlFor={`${uid}-camp`} className="visually-hidden">
@@ -627,10 +660,11 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             <select
               id={`${uid}-camp`}
               value={camp}
-              onChange={(e) => setCamp(e.target.value as CampAreaPrefix)}
+              onChange={(e) => setCamp(e.target.value)}
               className={`${inputCls} font-bold`}
             >
-              {CAMP_AREA_PREFIXES.map((c) => (
+              <option value="">（不選營區）</option>
+              {campOptions.map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
@@ -655,7 +689,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
               enterKeyHint="done"
               list={`${uid}-spots`}
               autoComplete="off"
-              placeholder={camp === '營外地區' ? '例：新竹火車站前站' : '例：104營舍前集合場'}
+              placeholder={camp ? '例：甲棟前集合場' : '例：某某車站前站'}
               className={inputCls}
             />
           </div>
@@ -713,7 +747,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
               list={`${uid}-people`}
               value={value.convenor?.rankName || ''}
               onChange={(e) => onConvenorName(e.target.value)}
-              placeholder="例：中尉楊華仲"
+              placeholder="例：中尉王小明"
               className={inputCls}
             />
           </div>
@@ -728,7 +762,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
               className={inputCls}
             >
               <option value="">（不填）</option>
-              {UNIT_LIST.map((u) => (
+              {withCurrent(unitOptions, value.convenor?.unit).map((u) => (
                 <option key={u} value={u}>
                   {u}
                 </option>
@@ -759,7 +793,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           id={`${uid}-att`}
           values={value.attendees || []}
           onChange={(next) => patch({ attendees: next })}
-          placeholder="例：各連連長、上士陳嘉瑋"
+          placeholder="例：各單位主管、上士李大華"
           listId={`${uid}-people`}
         />
       </FieldCard>
@@ -845,23 +879,24 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                         spellCheck={false}
                         value={v.plate}
                         onChange={(e) => onPlateChange(idx, e.target.value)}
-                        placeholder="例：軍3-24146"
+                        placeholder="例：AB-1234"
                         className={`${inputCls} font-mono`}
                       />
                     </div>
                     <div>
                       <label htmlFor={`${v.id}-unit`} className="mb-1 block text-xs font-bold text-slate-600">
-                        保管單位
+                        管理單位
                       </label>
                       <select
                         id={`${v.id}-unit`}
-                        value={v.custodianUnit}
+                        value={v.custodianUnit || ''}
                         onChange={(e) =>
                           updateVehicle(idx, { custodianUnit: e.target.value, operatingUnit: e.target.value })
                         }
                         className={inputCls}
                       >
-                        {UNIT_LIST.map((u) => (
+                        <option value="">（不填）</option>
+                        {withCurrent(unitOptions, v.custodianUnit).map((u) => (
                           <option key={u} value={u}>
                             {u}
                           </option>
@@ -895,6 +930,36 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                         onChange={(e) => updateVehicle(idx, { driver: e.target.value })}
                         aria-invalid={dup || undefined}
                         aria-describedby={dup ? `${v.id}-dup` : undefined}
+                        className={inputCls}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor={`${v.id}-asm`} className="mb-1 block text-xs font-bold text-slate-600">
+                        集結上車地點（選填）
+                      </label>
+                      <input
+                        id={`${v.id}-asm`}
+                        type="text"
+                        list={`${uid}-allLocs`}
+                        autoComplete="off"
+                        value={v.assemblyPoint || ''}
+                        onChange={(e) => updateVehicle(idx, { assemblyPoint: e.target.value })}
+                        placeholder="例：甲棟前集合場"
+                        className={inputCls}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor={`${v.id}-dest`} className="mb-1 block text-xs font-bold text-slate-600">
+                        前往地點（選填）
+                      </label>
+                      <input
+                        id={`${v.id}-dest`}
+                        type="text"
+                        list={`${uid}-allLocs`}
+                        autoComplete="off"
+                        value={v.destination || ''}
+                        onChange={(e) => updateVehicle(idx, { destination: e.target.value })}
+                        placeholder="例：某某賣場"
                         className={inputCls}
                       />
                     </div>

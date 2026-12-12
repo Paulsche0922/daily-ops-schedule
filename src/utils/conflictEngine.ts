@@ -50,7 +50,7 @@ function formatOverlapRange(aStart: number, aEnd: number, bStart: number, bEnd: 
 }
 
 /**
- * 去除軍階前後綴取得純姓名（最少保留 2 字），避免「中尉楊華仲」與「楊華仲中尉」漏抓撞期
+ * 去除軍階前後綴取得純姓名（最少保留 2 字），避免「中尉王小明」與「王小明中尉」漏抓撞期
  */
 export function normalizePersonKey(rawName: string): string {
   const cleaned = rawName.replace(/\s+/g, '').trim();
@@ -101,7 +101,7 @@ export function extractItemPeople(item: ScheduleItem): { key: string; label: str
 }
 
 export function detectPrimaryCampZone(locations: string[]): string | null {
-  // 若為行車路線（南埔營區 ➡️ 成功彈庫），優先取目的地駐地以精準判斷外駐地趕場
+  // 若為行車路線（甲營區 ➡️ 某某車站），優先取目的地駐地以精準判斷外駐地趕場
   const ordered = [...locations].reverse();
   for (const loc of ordered) {
     for (const z of INDEPENDENT_CAMP_ZONES) {
@@ -185,8 +185,6 @@ export function checkCandidateConflicts(
             BROAD_VENUE_IGNORE.has(cleanLoc) ||
             /各連營舍|各連集合場|各連環境區域|各營舍/.test(cleanLoc);
           if (!cleanLoc || isBroadVenue) continue;
-          // 行車路線的純營區大門起點不視為單一會議室場地獨佔
-          if (cleanLoc === '南埔營區' || cleanLoc === '南埔營區－二廠停車場（派車待命區）') continue;
 
           if (peer.locations.some((pl) => pl.trim() === cleanLoc)) {
             issues.push({
@@ -387,7 +385,7 @@ export function runItemSanityChecks(
     item.endTime >= '1200'
   ) {
     const externalPattern =
-      /復興北|大埔|內灣|彈庫|靶場|公園|車站|營外|南美崙|親水/;
+      /彈庫|靶場|公園|車站|營外/;
     const isExternal = item.locations.some(
       (loc) => externalPattern.test(loc) && !/[ABD]餐廳/.test(loc)
     );
@@ -454,12 +452,7 @@ export function calculateUnitManpowerWaterLevel(
   endTime: string,
   excludeItemId?: string
 ): Record<string, number> {
-  const totals: Record<string, number> = {
-    營部連: 0,
-    砲一連: 0,
-    砲二連: 0,
-    砲三連: 0,
-  };
+  const totals: Record<string, number> = {};
 
   const targetStart = parseTimeToMinutes(startTime);
   const targetEndRaw = endTime ? parseTimeToMinutes(endTime) : null;

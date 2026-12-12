@@ -22,25 +22,23 @@ export interface LineFormatOptions {
   markPending?: boolean;
 }
 
-const KNOWN_CAMP_PREFIX_RE =
-  /^(南埔營區|復興北營區|大埔營區|內灣營區|營外地區)\s*[－\-—:：]\s*(.+)$/;
-
 /**
  * 拆解「營區／區域前綴」與「精準集合位置」
+ * 營區名稱不再寫死：凡是「XX－精準位置」（全形破折號）都視為「前綴－位置」。
  */
 export function splitCampPrefix(rawLoc: string): { prefix: string; spot: string } {
   const trimmed = rawLoc.trim();
-  const match = trimmed.match(KNOWN_CAMP_PREFIX_RE);
+  const match = trimmed.match(/^(.+?)\s*－\s*(.+)$/);
   if (!match) {
     return { prefix: '', spot: trimmed };
   }
-  return { prefix: match[1], spot: match[2].trim() };
+  return { prefix: match[1].trim(), spot: match[2].trim() };
 }
 
 /**
  * 智慧精簡同營區連續地點：
- * 若前一站已是「南埔營區－104營舍前集合場」，下一站同為南埔營區時自動輸出「大操場司令台前」，不重複冠「南埔營區－」！
- * 若跨營區或前往營外地區（如「營外地區－成功彈庫」），則自動保留新區域前綴。
+ * 若前一站已是「甲營區－A棟前集合場」，下一站同為甲營區時只輸出「司令台前」，不重複冠「甲營區－」。
+ * 若跨營區或前往營外（如「營外－某某車站」），則自動保留新區域前綴。
  */
 export function formatLocationsSmart(locations: string[], separator: string): string {
   let lastPrefix = '';
@@ -81,7 +79,8 @@ export function getSmartLocationLabels(locations: string[]): string[] {
 
 /**
  * 單筆行程轉 LINE 標準純文字（v3 統一欄位格式）
- * 固定順序：時間、地點、主持長官、承辦人、與會人員、攜帶物品、是否派車、持續時間
+ * 固定順序：時間、地點、主持長官、承辦人、與會人員、攜帶物品、派車、備註
+ * 未填或只有「無」的欄位整行省略；不輸出持續時間
  */
 export function formatSingleItemToLine(
   item: ScheduleItem,
@@ -99,46 +98,58 @@ export function formatSingleItemToLine(
   const displayTitle = item.title.trim() || '（未填名稱）';
   const locSep = item.routeMode === 'route' ? ' ➡️ ' : '、';
   const locText = formatLocationsSmart(u.locations, locSep);
-  const empty = (s: string, fallback = '無') => (s.trim() ? s : fallback);
+  // 欄位未填、或去除前後空白後只有「無」→ 整行省略
+  const has = (v: string | undefined | null) => {
+    const t = (v || '').trim();
+    return t !== '' && t !== '無';
+  };
+  const listText = (arr: string[]) => arr.map((x) => x.trim()).filter(has).join('、');
 
   lines.push(`${num}${icon}【${u.kindLabel}】${displayTitle}`);
   lines.push(`🕘時間：${u.timeLabel}`);
-  lines.push(`📍地點：${empty(locText, '待確認')}`);
-  lines.push(`🎖主持長官：${empty(u.host)}`);
+  if (has(locText)) lines.push(`📍地點：${locText}`);
+  if (has(u.host)) lines.push(`🎖主持長官：${u.host.trim()}`);
 
-  let convenor = u.convenorName;
-  if (convenor) {
-    if (u.convenorUnit && !convenor.includes(u.convenorUnit)) convenor = `${u.convenorUnit} ${convenor}`;
+  let convenor = u.convenorName.trim();
+  if (has(convenor)) {
+    if (has(u.convenorUnit) && !convenor.includes(u.convenorUnit.trim())) convenor = `${u.convenorUnit.trim()} ${convenor}`;
     if (options.includePhone && u.convenorPhone) convenor += `（📞${u.convenorPhone}）`;
+    lines.push(`👤承辦人：${convenor}`);
   }
-  lines.push(`👤承辦人：${empty(convenor, '待確認')}`);
-  lines.push(`👥與會人員：${empty(u.attendees.join('、'))}`);
-  lines.push(`🎒攜帶物品：${empty(u.carryItems.join('、'))}`);
+  const attendeesText = listText(u.attendees);
+  if (attendeesText) lines.push(`👥與會人員：${attendeesText}`);
+  const carryText = listText(u.carryItems);
+  if (carryText) lines.push(`🎒攜帶物品：${carryText}`);
 
-  if (!u.needVehicle) {
-    lines.push('🚗派車：不需要');
-  } else if (u.vehicles.length === 0) {
-    lines.push('🚗派車：需要（車號待補）');
-  } else {
-    lines.push(`🚗派車：需要（${u.vehicles.length}車）`);
-    for (const v of u.vehicles) {
-      const cmdPhone = options.includePhone && v.commanderPhone ? `(${v.commanderPhone})` : '';
-      const drvPhone = options.includePhone && v.driverPhone ? `(${v.driverPhone})` : '';
-      const segs = [
-        `${v.icon}${v.plate}${v.purpose ? `（${v.purpose}）` : ''}`,
-        v.custodianUnit ? `${v.custodianUnit}保管` : '',
-        v.commander ? `車長：${v.commander}${cmdPhone}` : '',
-        v.driver ? `駕駛：${v.driver}${drvPhone}` : '',
-        v.note?.trim() ? v.note.trim() : '',
-      ].filter(Boolean);
-      lines.push(`　▫️${segs.join('｜')}`);
+  // 🚗派車：只有需要派車才輸出；不需要時整行省略
+  if (u.needVehicle) {
+    if (u.vehicles.length === 0) {
+      lines.push('🚗派車：需要（車號待補）');
+    } else {
+      lines.push(`🚗派車：需要（${u.vehicles.length}車）`);
+      for (const v of u.vehicles) {
+        const cmdPhone = options.includePhone && v.commanderPhone ? `(${v.commanderPhone})` : '';
+        const drvPhone = options.includePhone && v.driverPhone ? `(${v.driverPhone})` : '';
+        const segs = [
+          `${v.icon}${v.plate.trim() || '車號待補'}`,
+          has(v.custodianUnit) ? v.custodianUnit.trim() : '',
+          has(v.commander) ? `車長：${v.commander.trim()}${cmdPhone}` : '',
+          has(v.driver) ? `駕駛：${v.driver.trim()}${drvPhone}` : '',
+          has(v.note) ? (v.note || '').trim() : '',
+        ].filter(Boolean);
+        lines.push(`　▫️${segs.join('｜')}`);
+        const route = [
+          has(v.assemblyPoint) ? `集結上車：${(v.assemblyPoint || '').trim()}` : '',
+          has(v.destination) ? `前往：${(v.destination || '').trim()}` : '',
+        ].filter(Boolean);
+        if (route.length > 0) lines.push(`　　${route.join(' ➡️ ')}`);
+      }
     }
   }
-  lines.push(`⏳持續時間：${empty(u.durationLabel, '未填')}`);
 
   // 📝 備註（選填、多行）：有填才輸出，固定放在該筆末尾
   const remark = remarkOf(item);
-  if (remark) {
+  if (has(remark)) {
     const rLines = remark.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     rLines.forEach((l, i) => lines.push(i === 0 ? `📝備註：${l}` : `　${l}`));
   }

@@ -454,7 +454,7 @@ export function getLocalSettingsConfig(): AppSettingsConfig {
       const parsed = JSON.parse(raw) as Partial<AppSettingsConfig>;
       return {
         pinCode: parsed.pinCode || '8888',
-        defaultCamp: parsed.defaultCamp || '南埔營區',
+        defaultCamp: parsed.defaultCamp || '',
         updatedAt: parsed.updatedAt || Date.now(),
       };
     }
@@ -463,7 +463,7 @@ export function getLocalSettingsConfig(): AppSettingsConfig {
   }
   return {
     pinCode: '8888',
-    defaultCamp: '南埔營區',
+    defaultCamp: '',
     updatedAt: Date.now(),
   };
 }
@@ -482,7 +482,7 @@ export function subscribeSettingsConfig(onUpdate: (cfg: AppSettingsConfig) => vo
             const data = snap.data() as Partial<AppSettingsConfig>;
             const next: AppSettingsConfig = {
               pinCode: data.pinCode || '8888',
-              defaultCamp: data.defaultCamp || '南埔營區',
+              defaultCamp: data.defaultCamp || '',
               updatedAt: data.updatedAt || Date.now(),
             };
             window.localStorage.setItem(LS_SETTINGS_KEY, JSON.stringify(next));
@@ -637,7 +637,7 @@ export function getSavedReporterProfile(): ReporterProfile {
   } catch {
     // ignore
   }
-  return { unit: '砲二連', name: '', phone: '' };
+  return { unit: '', name: '', phone: '' };
 }
 
 export function saveReporterProfile(profile: ReporterProfile): void {

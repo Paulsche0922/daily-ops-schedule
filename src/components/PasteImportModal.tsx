@@ -4,6 +4,7 @@ import 'dayjs/locale/zh-tw';
 import { ClipboardPaste } from 'lucide-react';
 import { ModalDialog } from './ModalDialog';
 import { batchSaveDayItems } from '../services/storageService';
+import { getPersonalDictionary } from '../services/personalDictService';
 import type { ScheduleItem } from '../types/schedule';
 import { entryToScheduleItem, parsePastedSchedule, type ParsedEntry } from '../utils/pasteParser';
 import { KIND_META } from '../utils/unified';
@@ -44,7 +45,7 @@ export const PasteImportModal: React.FC<PasteImportModalProps> = ({
   }, [open, defaultDate]);
 
   const parsed = useMemo(
-    () => (text.trim() ? parsePastedSchedule(text, fallbackDate) : { entries: [] as ParsedEntry[], ignoredLines: [] }),
+    () => (text.trim() ? parsePastedSchedule(text, fallbackDate, undefined, getPersonalDictionary()) : { entries: [] as ParsedEntry[], ignoredLines: [] }),
     [text, fallbackDate]
   );
 
@@ -181,7 +182,7 @@ export const PasteImportModal: React.FC<PasteImportModalProps> = ({
             value={text}
             onChange={(e) => setText(e.target.value)}
             rows={8}
-            placeholder={'例如：\n12/12（四）\n0830-1000 營務會議 南埔營區 營部會議室\n主持人：營長\n下午2點 砲一連 保養檢查\n晚上 幹部座談（時間另行通知）'}
+            placeholder={'例如：\n12/12（四）\n0830-1000 週工作協調會 甲營區 會議室\n主持人：主任\n下午2點 甲單位 器材保養\n晚上 幹部座談（時間另行通知）'}
             className="w-full rounded-xl border border-slate-400 p-3 text-base leading-relaxed"
           />
           {msg && (

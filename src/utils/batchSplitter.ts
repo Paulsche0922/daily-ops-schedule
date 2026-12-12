@@ -50,7 +50,7 @@ export function splitBatchTokens(input: string): string[] {
 
 /**
  * 解析單筆或連打人員字串（自動萃取手機號碼與連隊歸屬）
- * 例："上兵賴清德 0912345678；下士韓國瑜、砲二連 少尉蔡英文"
+ * 例："上兵王小明 0912345678；下士李大華、丙單位 少尉陳小強"
  */
 export function splitAndParsePeople(input: string, defaultUnit?: string): ContactPerson[] {
   const tokens = splitBatchTokens(input);
@@ -66,7 +66,7 @@ export function splitAndParsePeople(input: string, defaultUnit?: string): Contac
       working = working.replace(phoneMatch[0], ' ').trim();
     }
 
-    // 偵測是否夾帶連隊名稱，例如 "砲二連 中尉楊華仲" 或 "中尉楊華仲(砲二連)"
+    // 偵測是否夾帶連隊名稱，例如 "丙單位 中尉王小明" 或 "中尉王小明(丙單位)"
     let detectedUnit = defaultUnit;
     for (const u of UNIT_LIST) {
       const parenRegex = new RegExp(`[（(]${u}[)）]`);
@@ -103,11 +103,11 @@ export function splitAndParsePeople(input: string, defaultUnit?: string): Contac
 
 /**
  * 車號快速連打解析（只需車號＋保管單位即可，不強制綁定人名，亦保留選填用途／車型備註彈性）
- * 例："軍3-24146 營部連；軍3-24142 砲一連" 或 "軍3-24188 營部連 3.5T中戰"
+ * 例："AB-1234 甲單位；AB-1234 乙單位" 或 "AB-1234 甲單位 3.5T中戰"
  */
 export function splitAndParseVehicles(
   input: string,
-  defaultCustodianUnit = '營部連',
+  defaultCustodianUnit = '',
   defaultPurpose = ''
 ): ParsedVehicleQuickItem[] {
   const tokens = splitBatchTokens(input);

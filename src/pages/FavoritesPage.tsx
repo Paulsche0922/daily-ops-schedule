@@ -1,15 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Copy, CornerDownLeft, Plus, Trash2, Upload } from 'lucide-react';
-import { CAMP_AREA_PREFIXES, UNIT_LIST, type CampAreaPrefix } from '../data/defaultSeeds';
 import {
   addStringItemToDict,
   exportDictionaryBackupCode,
   getPersonalDictionary,
   importDictionaryBackupCode,
+  parseOptionLines,
   removePersonFromDict,
   removeSavedItem,
   removeStringItemFromDict,
   removeVehicleFromDict,
+  setDictOptionList,
   subscribePersonalDictionary,
   upsertPersonInDict,
   upsertVehicleInDict,
@@ -19,7 +20,7 @@ import { copyText } from '../utils/clipboard';
 import { setPendingPick, type FavPick, type FavReturn } from '../utils/favBridge';
 import { formatDuration, KIND_META } from '../utils/unified';
 
-type Tab = 'people' | 'vehicles' | 'items' | 'locations' | 'carry';
+type Tab = 'people' | 'vehicles' | 'items' | 'locations' | 'carry' | 'options';
 
 const inputCls =
   'min-h-[48px] w-full rounded-xl border border-slate-400 bg-white px-3 text-base text-slate-900 placeholder:text-slate-400';
@@ -29,6 +30,50 @@ const delBtnCls =
   'inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-sm font-bold text-red-700 hover:bg-red-50';
 
 type PickBtn = { text: string; pick: FavPick };
+
+/** 🗂 下拉選項：可貼上多行文字（一行一個），存檔後各表單的下拉選單才會出現這些選項 */
+const OptionListEditor: React.FC<{
+  id: string;
+  label: string;
+  hint: string;
+  placeholder: string;
+  saved: string[];
+  onSave: (list: string[]) => void;
+}> = ({ id, label, hint, placeholder, saved, onSave }) => {
+  const [text, setText] = useState(saved.join('\n'));
+  const savedText = saved.join('\n');
+  useEffect(() => setText(savedText), [savedText]);
+  const preview = parseOptionLines(text);
+  const dirty = preview.join('\n') !== savedText;
+  return (
+    <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <label htmlFor={id} className="text-base font-extrabold text-slate-900">
+          {label}
+        </label>
+        <span className="text-xs font-bold text-slate-500">目前 {saved.length} 個選項</span>
+      </div>
+      <p id={`${id}-hint`} className="text-xs text-slate-600">
+        {hint}
+      </p>
+      <textarea
+        id={id}
+        rows={6}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        aria-describedby={`${id}-hint`}
+        placeholder={placeholder}
+        className="min-h-[140px] w-full rounded-xl border border-slate-400 bg-white p-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400"
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={() => onSave(preview)} disabled={!dirty} className={`${addBtnCls} disabled:opacity-50`}>
+          💾 存檔（{preview.length} 個）
+        </button>
+        {dirty && <span className="text-xs font-bold text-amber-700">尚未存檔</span>}
+      </div>
+    </div>
+  );
+};
 
 const ListRow: React.FC<{
   children: React.ReactNode;
@@ -88,9 +133,9 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
   const [pPhone, setPPhone] = useState('');
   const [vPlate, setVPlate] = useState('');
   const [vIcon, setVIcon] = useState<'🚗' | '🚛'>('🚗');
-  const [vUnit, setVUnit] = useState<string>('營部連');
+  const [vUnit, setVUnit] = useState<string>('');
   const [vNote, setVNote] = useState('');
-  const [lCamp, setLCamp] = useState<CampAreaPrefix>('南埔營區');
+  const [lCamp, setLCamp] = useState('');
   const [lSpot, setLSpot] = useState('');
   const [carry, setCarry] = useState('');
   const [importCode, setImportCode] = useState('');
@@ -108,7 +153,10 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
     { id: 'items', label: '⭐ 行程', count: dict.savedItems?.length || 0 },
     { id: 'locations', label: '📍 地點', count: dict.locations.length },
     { id: 'carry', label: '🎒 物品', count: dict.materialsAndRules.length },
+    { id: 'options', label: '🗂 下拉選項', count: (dict.camps?.length || 0) + (dict.units?.length || 0) },
   ];
+  const campOptions = dict.camps || [];
+  const unitOptions = dict.units || [];
 
   return (
     <div className="space-y-3 pb-28 md:pb-10">
@@ -131,9 +179,9 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
         <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">⭐ 常用儲存</h1>
         <p className="text-sm text-slate-600">
-          存好的人員、車輛、行程、地點、物品。新增／編輯行程時按表單上方「＋常用」來這裡，按「帶入」就填進表單；手填過的內容也會在輸入時出現提示。
+          存好的人員、車輛、行程、地點、物品，以及各表單的下拉選項（營區、單位）。新增／編輯行程時按表單上方「＋常用」來這裡，按「帶入」就填進表單；手填過的內容也會在輸入時出現提示。
         </p>
-        <div role="group" aria-label="常用分類" className="mt-3 grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+        <div role="group" aria-label="常用分類" className="mt-3 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -176,7 +224,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
               <label htmlFor="fav-p-name" className="mb-1 block text-xs font-bold text-slate-600">
                 級職姓名
               </label>
-              <input id="fav-p-name" value={pName} onChange={(e) => setPName(e.target.value)} placeholder="例：中尉楊華仲" className={inputCls} />
+              <input id="fav-p-name" value={pName} onChange={(e) => setPName(e.target.value)} placeholder="例：中尉王小明" className={inputCls} />
             </div>
             <div>
               <label htmlFor="fav-p-unit" className="mb-1 block text-xs font-bold text-slate-600">
@@ -184,7 +232,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
               </label>
               <select id="fav-p-unit" value={pUnit} onChange={(e) => setPUnit(e.target.value)} className={inputCls}>
                 <option value="">（不填）</option>
-                {UNIT_LIST.map((u) => (
+                {unitOptions.map((u) => (
                   <option key={u} value={u}>
                     {u}
                   </option>
@@ -226,7 +274,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
       {/* 車輛 */}
       {tab === 'vehicles' && (
         <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-          <p className="text-xs text-slate-600">只存「車號＋保管單位」，不綁人名（人會輪調，派車時再填車長、駕駛）。</p>
+          <p className="text-xs text-slate-600">只存「車號＋管理單位」，不綁人名（人會輪調，派車時再填車長、駕駛）。</p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -235,7 +283,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
                 plate: vPlate.trim(),
                 icon: vIcon,
                 purpose: '',
-                custodianUnit: vUnit,
+                custodianUnit: vUnit.trim(),
                 ...(vNote.trim() ? { note: vNote.trim() } : {}),
               });
               flash(`已存入車號「${vPlate.trim().toUpperCase()}」`);
@@ -248,7 +296,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
               <label htmlFor="fav-v-plate" className="mb-1 block text-xs font-bold text-slate-600">
                 車號
               </label>
-              <input id="fav-v-plate" value={vPlate} onChange={(e) => setVPlate(e.target.value)} autoCapitalize="characters" autoCorrect="off" spellCheck={false} placeholder="例：軍3-24146" className={`${inputCls} font-mono`} />
+              <input id="fav-v-plate" value={vPlate} onChange={(e) => setVPlate(e.target.value)} autoCapitalize="characters" autoCorrect="off" spellCheck={false} placeholder="例：AB-1234" className={`${inputCls} font-mono`} />
             </div>
             <div>
               <label htmlFor="fav-v-icon" className="mb-1 block text-xs font-bold text-slate-600">
@@ -261,10 +309,11 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
             </div>
             <div>
               <label htmlFor="fav-v-unit" className="mb-1 block text-xs font-bold text-slate-600">
-                保管單位
+                管理單位
               </label>
               <select id="fav-v-unit" value={vUnit} onChange={(e) => setVUnit(e.target.value)} className={inputCls}>
-                {UNIT_LIST.map((u) => (
+                <option value="">（不填）</option>
+                {unitOptions.map((u) => (
                   <option key={u} value={u}>
                     {u}
                   </option>
@@ -275,7 +324,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
               <label htmlFor="fav-v-note" className="mb-1 block text-xs font-bold text-slate-600">
                 備註（選填）
               </label>
-              <input id="fav-v-note" value={vNote} onChange={(e) => setVNote(e.target.value)} placeholder="例：3.5T 附尾門" className={inputCls} />
+              <input id="fav-v-note" value={vNote} onChange={(e) => setVNote(e.target.value)} placeholder="例：附尾門" className={inputCls} />
             </div>
             <button type="submit" className={`${addBtnCls} sm:self-end`}>
               <Plus className="h-4 w-4" aria-hidden="true" />
@@ -294,7 +343,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
                   {v.icon}
                   {v.plate}
                 </strong>
-                <span className="ml-2 text-slate-600">{v.custodianUnit}保管</span>
+                {v.custodianUnit && <span className="ml-2 text-slate-600">{v.custodianUnit}</span>}
                 {v.note && <span className="ml-2 text-slate-500">（{v.note}）</span>}
               </ListRow>
             ))}
@@ -356,7 +405,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
             onSubmit={(e) => {
               e.preventDefault();
               if (!lSpot.trim()) return;
-              const loc = `${lCamp}－${lSpot.trim()}`;
+              const loc = lCamp ? `${lCamp}－${lSpot.trim()}` : lSpot.trim();
               addStringItemToDict('locations', loc);
               flash(`已存入「${loc}」`);
               setLSpot('');
@@ -367,8 +416,9 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
               <label htmlFor="fav-l-camp" className="mb-1 block text-xs font-bold text-slate-600">
                 營區
               </label>
-              <select id="fav-l-camp" value={lCamp} onChange={(e) => setLCamp(e.target.value as CampAreaPrefix)} className={`${inputCls} font-bold`}>
-                {CAMP_AREA_PREFIXES.map((c) => (
+              <select id="fav-l-camp" value={lCamp} onChange={(e) => setLCamp(e.target.value)} className={`${inputCls} font-bold`}>
+                <option value="">（不分營區）</option>
+                {campOptions.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
@@ -379,7 +429,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
               <label htmlFor="fav-l-spot" className="mb-1 block text-xs font-bold text-slate-600">
                 精準位置
               </label>
-              <input id="fav-l-spot" value={lSpot} onChange={(e) => setLSpot(e.target.value)} placeholder="例：104營舍前集合場（草皮側）" className={inputCls} />
+              <input id="fav-l-spot" value={lSpot} onChange={(e) => setLSpot(e.target.value)} placeholder={lCamp ? '例：甲棟前集合場' : '例：某某車站前站'} className={inputCls} />
             </div>
             <button type="submit" className={`${addBtnCls} sm:self-end`}>
               <Plus className="h-4 w-4" aria-hidden="true" />
@@ -417,7 +467,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
             <label htmlFor="fav-carry" className="visually-hidden">
               攜帶物品
             </label>
-            <input id="fav-carry" value={carry} onChange={(e) => setCarry(e.target.value)} placeholder="例：會議資料、割草機*2台" className={inputCls} />
+            <input id="fav-carry" value={carry} onChange={(e) => setCarry(e.target.value)} placeholder="例：會議資料、摺疊桌*1張" className={inputCls} />
             <button type="submit" className={addBtnCls}>
               <Plus className="h-4 w-4" aria-hidden="true" />
               加入
@@ -435,6 +485,37 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
               </ListRow>
             ))}
           </ul>
+        </section>
+      )}
+
+      {/* 下拉選項 */}
+      {tab === 'options' && (
+        <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+          <p className="text-sm text-slate-700">
+            各表單的「營區」「單位」下拉選單只會出現這裡設定的選項（一開始是空的）。可直接貼上多行文字，<strong>一行一個</strong>，空行與重複會自動略過。
+          </p>
+          <OptionListEditor
+            id="fav-opt-camps"
+            label="🏕 營區"
+            hint="用在：新增行程的地點、常用地點。"
+            placeholder={'例：\n甲營區\n乙營區\n營外'}
+            saved={campOptions}
+            onSave={(list) => {
+              setDictOptionList('camps', list);
+              flash(`已存檔營區選項 ${list.length} 個`);
+            }}
+          />
+          <OptionListEditor
+            id="fav-opt-units"
+            label="🏢 單位"
+            hint="用在：承辦人單位、車輛管理單位、常用人員／車輛。"
+            placeholder={'例：\n甲單位\n乙單位\n丙單位'}
+            saved={unitOptions}
+            onSave={(list) => {
+              setDictOptionList('units', list);
+              flash(`已存檔單位選項 ${list.length} 個`);
+            }}
+          />
         </section>
       )}
 

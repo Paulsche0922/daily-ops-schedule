@@ -137,7 +137,7 @@ export const AddPage: React.FC<AddPageProps> = ({ onGoBoard, onOpenFavorites }) 
           const text = formatSingleItemToLine(payload, { includePhone: true, compact: false });
           const copied = await copyText(text);
           setDone({ title: payload.title, text, copied });
-          setDraft(createBlankUnifiedItem(date, payload.kind));
+          setDraft(createBlankUnifiedItem(date));
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
       />

@@ -4,7 +4,7 @@ import { minutesToTimeStr, parseTimeToMinutes } from './conflictEngine';
 
 /**
  * v3 統一欄位格式：
- * 時間、地點、主持長官、承辦人、與會人員、攜帶物品、是否需要派車、持續時間
+ * 時間、地點、主持長官、承辦人、與會人員、攜帶物品、是否需要派車、持續時間（持續時間只用來推算結束時間，LINE 不輸出）
  */
 export interface UnifiedView {
   kind: ItemKind;
@@ -246,9 +246,10 @@ export function createBlankUnifiedItem(date: string, kind: ItemKind = 'task'): S
     source: 'submit_page',
     categoryIcon: KIND_META[kind].icon,
     kind,
-    startTime: '0900',
-    endTime: '1000',
-    durationMinutes: 60,
+    // 表單預設全部留空（不帶入任何以前填過的內容）
+    startTime: '',
+    endTime: '',
+    durationMinutes: undefined,
     isTBD: false,
     sortOrder: 0,
     title: '',

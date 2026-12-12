@@ -15,8 +15,8 @@ export interface SavedItemTemplate {
 export type CategoryIcon = '🔴' | '📌' | '📋' | '🔰' | '🍚' | '❇️' | '⏰' | '🌙' | '🟥' | '◾️' | '▪️';
 
 export interface ContactPerson {
-  rankName: string;       // 例："中尉楊華仲"、"上士陳嘉瑋"
-  unit?: string;          // 例："砲二連"
+  rankName: string;       // 例："中尉王小明"
+  unit?: string;          // 例："甲單位"
   phone?: string;         // 例："0912-345-678"（網頁顯示一鍵撥號，LINE 輸出可開關是否顯示）
   rolePrefix?: string;    // 例："" | "召集人：" | "主持人：" | "安檢人員："
   isVIP?: boolean;        // 若為 true，輸出自動冠上 🌟
@@ -25,8 +25,8 @@ export interface ContactPerson {
 export interface PreTimeEntry {
   id: string;
   timeStr: string;        // 四碼如 "0720" 或空字串（純白話模式）
-  location?: string;      // 報到地點，如 "危機庫房"
-  reportTo?: string;      // 找誰報到，如 "上士陳嘉瑋"
+  location?: string;      // 報到地點，如 "甲棟前集合場"
+  reportTo?: string;      // 找誰報到，如 "上士李大華"
   phone?: string;         // 報到聯絡人手機
   freeText: string;       // 完整描述或彈性文字，如 "依時間狀況，待專車抵達前30分就位即可"
 }
@@ -34,22 +34,24 @@ export interface PreTimeEntry {
 export interface VehicleEntry {
   id: string;
   icon: '🚗' | '🚛';
-  plate: string;          // 例："軍3-24146"
+  plate: string;          // 例："AB-1234"
   purpose: string;        // 例："彈藥車" | "人員載運" | "採買車" | "愛民打掃車" | "便當運送車"
-  custodianUnit: string;  // 出車／原保管單位（例："營部連"）
+  custodianUnit: string;  // 管理單位（例："甲單位"；LINE 只輸出單位名稱）
   custodianName?: string; // 車輛保管人級職姓名
   custodianPhone?: string;// 車輛保管人聯絡手機
-  operatingUnit: string;  // 開車執行單位（例："砲二連"，若與保管單位相同可簡化顯示）
+  operatingUnit: string;  // 開車執行單位（若與管理單位相同可簡化顯示）
   commander: string;      // 車長級職姓名
   commanderPhone?: string;// 車長聯絡手機
   driver: string;         // 駕駛級職姓名
   driverPhone?: string;   // 駕駛聯絡手機
-  note?: string;          // 彈性備註（如：3.5T中戰／附尾門／隨車細節，不綁死保管人）
+  note?: string;          // 彈性備註（如：附尾門／隨車細節，不綁死人員）
+  assemblyPoint?: string; // 集結上車地點（選填）
+  destination?: string;   // 前往地點（選填）
 }
 
 export interface VehicleGroup {
   id: string;
-  groupTitle: string;     // 子任務車隊分組標題，例："成功彈庫（繳實彈）"，無分組則為 ""
+  groupTitle: string;     // 子任務車隊分組標題，例："甲地（物資運送）"，無分組則為 ""
   displayStyle: 'inline' | 'multiline'; // 單行直線分隔或三行明細排版
   vehicles: VehicleEntry[];
 }
@@ -59,14 +61,14 @@ export interface GuardShiftGroup {
   shiftTitle: string;     // 例："彈藥庫夜哨人員" | "軍械室安全士官"
   slots: {
     period: string;       // 預設四班："22-24" | "24-02" | "02-04" | "04-06"
-    person: string;       // 例："一兵游泓哲"
+    person: string;       // 例："一兵陳小強"
   }[];
 }
 
 export interface ManpowerConfig {
   mode: 'quota' | 'per_unit' | 'named';
   quotaText: string;      // 例："全營官兵同仁"、"各連派遣2員公差"、"各連值星自行掌握"
-  unitCounts: Record<string, number>; // 例：{ "營部連": 5, "砲一連": 5, "砲二連": 5, "砲三連": 5 }
+  unitCounts: Record<string, number>; // 例：{ "甲單位": 5, "乙單位": 5 }
   includeVehicleCrew: boolean;        // 是否附加 "（包含車長駕駛）"
   namedByUnit: Record<string, ContactPerson[]>; // 分連點名指派清單
 }
@@ -99,8 +101,8 @@ export interface ScheduleItem {
   manpower: ManpowerConfig;
   guardShifts: GuardShiftGroup[];
   vehicleGroups: VehicleGroup[];
-  documents: string[];    // 📄 攜帶資料（例："營產原缺表"、"各材資料夾"）
-  tools: string[];        // 🛠️ 攜帶工具器材與負責單位（例："割草機*2台(砲二連負責)"、"貝殼桌*1張(砲二連)"）
+  documents: string[];    // 📄 攜帶資料（例："會議資料"）
+  tools: string[];        // 🛠️ 攜帶工具器材與負責單位（例："摺疊桌*1張(甲單位)"）
   uniforms: string[];     // 👕 服裝與配件（例："著整齊服裝"、"S腰帶"、"水壺"）
   extraNotes: { icon: string; text: string }[]; // 🖍、⚠️、🧊、💠、🔰 等律定事項
   attachmentImages: string[]; // Base64 壓縮圖或圖片網址（交管位置圖、車隊排列示意圖、安檢站配置圖）
@@ -128,12 +130,12 @@ export interface DailyScheduleDoc {
   status: ScheduleStatus; // 'open' | 'locked'
   dutyRoster: {
     unitCommander: string; // 留守主官（例：營長／副營長／營輔導長／參謀主任）
-    dutyOfficer: string;   // 值日官（例：高皓上尉／劉依婷上尉／葉芯沛中尉）
+    dutyOfficer: string;   // 值日官（例：王小明上尉）
   };
   commandPostRoster: {
-    commander: string;     // 防衛部戰情中心－留守主官（例：參謀長／政戰副主任）
-    seniorOfficer: string; // 戰情中心高勤官（例：主計組長／法務組長／督察室主任）
-    controller: string;    // 指管長（例：政綜組長／砲兵組長／化兵組長／戰情官）
+    commander: string;     // 戰情中心－留守主官
+    seniorOfficer: string; // 戰情中心高勤官
+    controller: string;    // 指管長
   };
   approvedAt?: number;
   updatedAt: number;
@@ -145,7 +147,7 @@ export interface PersonalDictionary {
     plate: string;
     icon: '🚗' | '🚛';
     purpose: string;        // 選填彈性用途或車型標籤（可留空）
-    custodianUnit: string;  // 保管單位（如：營部連、砲一連）
+    custodianUnit: string;  // 管理單位（從「常用儲存 → 下拉選項」選取）
     note?: string;          // 選填彈性備註（不強制填人名）
     custodianName?: string;
     custodianPhone?: string;
@@ -154,6 +156,8 @@ export interface PersonalDictionary {
   uniforms: string[];
   materialsAndRules: string[];
   savedItems?: SavedItemTemplate[]; // ⭐ 常用行程
+  camps?: string[];  // 🗂 下拉選項：營區（一行一個，預設空白）
+  units?: string[];  // 🗂 下拉選項：單位（一行一個，預設空白）
 }
 
 // 輔助業務型別（範本、軟積木、衝突警示、LINE 解析預覽、系統設定）
@@ -195,8 +199,8 @@ export interface ConflictIssue {
 export interface TypoSuggestion {
   id: string;
   rank: string;
-  variantA: string; // 例："中士趙緯襦"
-  variantB: string; // 例："中士趙瑋襦"
+  variantA: string; // 例："中士林小華"
+  variantB: string; // 例："中士林小樺"
   countA: number;
   countB: number;
 }
