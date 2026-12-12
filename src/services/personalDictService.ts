@@ -1,4 +1,5 @@
 import { DEFAULT_PERSONAL_DICTIONARY } from '../data/defaultSeeds';
+import { hashText, LEGACY_DEFAULT_HASHES } from '../data/legacyDefaults';
 import type { ContactPerson, PersonalDictionary, SavedItemTemplate } from '../types/schedule';
 
 const DICT_STORAGE_KEY = 'daily_ops_personal_dict_v2';
@@ -232,4 +233,56 @@ export function setDictOptionList(key: 'camps' | 'units', list: string[]): void 
   }
   dict[key] = out;
   savePersonalDictionary(dict);
+}
+
+// ───────── 清除舊內建範例（只比對舊版自動複製到本機的範例，使用者自建資料不受影響） ─────────
+export interface LegacyDefaultsFound {
+  people: string[];
+  vehicles: string[];
+  locations: string[];
+  carry: string[];
+  savedItems: string[];
+  total: number;
+}
+
+export function findLegacyDefaults(dict: PersonalDictionary = getPersonalDictionary()): LegacyDefaultsFound {
+  const H = LEGACY_DEFAULT_HASHES;
+  const has = (list: readonly string[], v: string) => list.includes(hashText(v.trim()));
+  const people = dict.people.filter((p) => has(H.people, p.rankName)).map((p) => p.rankName);
+  const vehicles = dict.vehicles.filter((v) => has(H.plates, v.plate.toUpperCase())).map((v) => v.plate);
+  const locations = dict.locations.filter((l) => has(H.locations, l));
+  const carry = [
+    ...dict.uniforms.filter((u) => has(H.uniforms, u)),
+    ...dict.materialsAndRules.filter((m) => has(H.materials, m)),
+  ];
+  const savedItems = (dict.savedItems || [])
+    .filter((t) => (H.savedIds as readonly string[]).includes(t.id))
+    .map((t) => t.name);
+  return {
+    people,
+    vehicles,
+    locations,
+    carry,
+    savedItems,
+    total: people.length + vehicles.length + locations.length + carry.length + savedItems.length,
+  };
+}
+
+/** 只移除本機的舊內建範例，回傳移除筆數 */
+export function removeLegacyDefaults(): number {
+  const dict = getPersonalDictionary();
+  const found = findLegacyDefaults(dict);
+  if (found.total === 0) return 0;
+  const H = LEGACY_DEFAULT_HASHES;
+  const has = (list: readonly string[], v: string) => list.includes(hashText(v.trim()));
+  savePersonalDictionary({
+    ...dict,
+    people: dict.people.filter((p) => !has(H.people, p.rankName)),
+    vehicles: dict.vehicles.filter((v) => !has(H.plates, v.plate.toUpperCase())),
+    locations: dict.locations.filter((l) => !has(H.locations, l)),
+    uniforms: dict.uniforms.filter((u) => !has(H.uniforms, u)),
+    materialsAndRules: dict.materialsAndRules.filter((m) => !has(H.materials, m)),
+    savedItems: (dict.savedItems || []).filter((t) => !(H.savedIds as readonly string[]).includes(t.id)),
+  });
+  return found.total;
 }

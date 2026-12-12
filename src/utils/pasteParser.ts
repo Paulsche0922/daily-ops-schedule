@@ -632,11 +632,14 @@ export function parsePastedSchedule(
     return d;
   };
 
+  let prevVehicleLine = false;
   for (const line of rawLines) {
     const trimmed = line.trim();
     if (!trimmed) {
       continue;
     }
+    const wasVehicleLine = prevVehicleLine;
+    prevVehicleLine = false;
     const plain = stripEmoji(trimmed);
 
     // 日期標題行
@@ -665,15 +668,24 @@ export function parsePastedSchedule(
     }
     inRoster = false;
 
-    // 我們自己的派車續行「　　集結上車：A ➡️ 前往：B」→ 歸到上一台車
-    if (current && (current as Draft).entry.vehicles.length && /^(集結上車|前往)[：:]/.test(plain)) {
-      const vs = (current as Draft).entry.vehicles;
+    // 我們自己的派車續行「　　🚩集合點：A ➡️ B」（舊格式「集結上車：A ➡️ 前往：B」也可）→ 歸到上一台車
+    const lastVehDraft = current && (current as Draft).entry.vehicles.length ? (current as Draft) : null;
+    if (
+      lastVehDraft &&
+      (/^(集合點|集結上車|前往)[：:]/.test(plain) || (wasVehicleLine && /^[\s　]*(?:➡️|➡|→)/u.test(trimmed)))
+    ) {
+      const vs = lastVehDraft.entry.vehicles;
       const last = vs[vs.length - 1];
-      const asm = plain.match(/集結上車[：:]\s*(.+?)(?:\s*(?:➡️|➡|→)?\s*前往[：:]|$)/u)?.[1]?.trim();
-      const dest = plain.match(/前往[：:]\s*(.+)$/u)?.[1]?.trim();
-      if (asm) last.assemblyPoint = asm;
-      if (dest) last.destination = dest;
-      (current as Draft).entry.raw.push(trimmed);
+      const t = trimmed.replace(/^[\s　]*(?:🚩|🚏)?\s*/u, '');
+      const m = t.match(/^(?:集合點|集結上車)[：:]\s*(.+?)(?:\s*(?:➡️|➡|→)\s*(?:前往[：:])?\s*(.+))?$/u);
+      if (m) {
+        if (m[1]?.trim()) last.assemblyPoint = m[1].trim();
+        if (m[2]?.trim()) last.destination = m[2].trim();
+      } else {
+        const dm = t.match(/^(?:(?:➡️|➡|→)\s*)?(?:前往[：:])?\s*(.+)$/u);
+        if (dm?.[1]?.trim()) last.destination = dm[1].trim();
+      }
+      lastVehDraft.entry.raw.push(trimmed);
       continue;
     }
 
@@ -681,6 +693,7 @@ export function parsePastedSchedule(
     if (current && /^[▫️▪️\s]*[🚗🚛]/u.test(trimmed) && PLATE_RE.test(trimmed)) {
       const veh = parseVehicleLine(trimmed, (current as Draft).entry.order);
       if (veh) {
+        prevVehicleLine = true;
         (current as Draft).entry.vehicles.push(veh);
         (current as Draft).entry.needVehicle = true;
         (current as Draft).entry.raw.push(trimmed);

@@ -14,7 +14,6 @@ import { takePendingPick, type FavPick } from '../utils/favBridge';
 import {
   clearTimeConfirmWarnings,
   computeEndTime,
-  formatDuration,
   hhmmToInput,
   inputToHhmm,
   KIND_META,
@@ -43,6 +42,52 @@ function withCurrent(list: string[], current?: string): string[] {
   const c = (current || '').trim();
   return c && !list.includes(c) ? [...list, c] : list;
 }
+/** 起訖時間 → 分鐘數（結束須晚於開始，否則回傳 undefined） */
+function spanMinutes(start: string, end: string): number | undefined {
+  if (!/^\d{4}$/.test(start) || !/^\d{4}$/.test(end)) return undefined;
+  const s = Number(start.slice(0, 2)) * 60 + Number(start.slice(2));
+  const e = Number(end.slice(0, 2)) * 60 + Number(end.slice(2));
+  return e > s ? e - s : undefined;
+}
+
+/** 常用提示：把「常用儲存」裡的資料用可點的小按鈕顯示出來（沒填或輸入一部分時才顯示） */
+const SuggestChips: React.FC<{
+  options: { value: string; label?: string }[];
+  query?: string;
+  exclude?: string[];
+  max?: number;
+  onPick: (v: string) => void;
+  label?: string;
+}> = ({ options, query = '', exclude = [], max = 6, onPick, label = '常用' }) => {
+  const q = query.trim();
+  const ex = new Set(exclude.map((x) => x.trim()).filter(Boolean));
+  if (q && options.some((o) => o.value === q)) return null;
+  const seen = new Set<string>();
+  const list = options
+    .filter((o) => {
+      if (!o.value || seen.has(o.value) || ex.has(o.value)) return false;
+      seen.add(o.value);
+      return !q || o.value.includes(q) || (o.label || '').includes(q);
+    })
+    .slice(0, max);
+  if (list.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={`${label}提示`}>
+      <span className="text-xs font-bold text-sky-800">⭐{label}：</span>
+      {list.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          onClick={() => onPick(o.value)}
+          className="inline-flex min-h-[44px] max-w-full items-center rounded-full bg-sky-50 px-3 text-left text-sm font-semibold text-sky-950 ring-1 ring-sky-200 hover:bg-sky-100"
+        >
+          <span className="break-all">{o.label || o.value}</span>
+        </button>
+      ))}
+    </div>
+  );
+};
+
 function isImeComposing(e: React.KeyboardEvent): boolean {
   return e.nativeEvent.isComposing || e.keyCode === 229;
 }
@@ -109,7 +154,8 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
     kind,
     categoryIcon: icon,
     title: v.title.trim(),
-    endTime: v.isTBD ? '' : computeEndTime(v.startTime, v.durationMinutes),
+    endTime: v.isTBD || !spanMinutes(v.startTime, v.endTime) ? '' : v.endTime,
+    durationMinutes: v.isTBD ? undefined : spanMinutes(v.startTime, v.endTime),
     host: host ? { ...v.host, rankName: host } : undefined,
     convenor: convenorName ? { ...v.convenor, rankName: convenorName } : undefined,
     vips: host ? [host] : [],
@@ -140,6 +186,7 @@ export function buildSavedTemplate(item: ScheduleItem): SavedItemTemplate {
       categoryIcon: f.categoryIcon,
       title: f.title,
       startTime: f.startTime,
+      endTime: f.endTime,
       durationMinutes: f.durationMinutes,
       routeMode: f.routeMode,
       locations: f.locations,
@@ -221,7 +268,8 @@ const TagInput: React.FC<{
   onChange: (next: string[]) => void;
   placeholder: string;
   listId?: string;
-}> = ({ id, values, onChange, placeholder, listId }) => {
+  suggestions?: string[];
+}> = ({ id, values, onChange, placeholder, listId, suggestions = [] }) => {
   const [text, setText] = useState('');
   const add = (raw = text) => {
     const parts = splitMulti(raw);
@@ -255,6 +303,15 @@ const TagInput: React.FC<{
           加入
         </button>
       </div>
+      <SuggestChips
+        options={suggestions.map((v) => ({ value: v }))}
+        query={text}
+        exclude={values}
+        onPick={(v) => {
+          onChange(Array.from(new Set([...values, v])));
+          setText('');
+        }}
+      />
       <TagList values={values} onRemove={(i) => onChange(values.filter((_, idx) => idx !== i))} />
     </div>
   );
@@ -309,7 +366,8 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
   const patch = (p: Partial<ScheduleItem>) => {
     const next = { ...value, ...p };
-    next.endTime = next.isTBD ? '' : computeEndTime(next.startTime, next.durationMinutes);
+    // 起訖時間由使用者直接填；持續時間只在內部推算（拖曳調整時間時保持長度）
+    next.durationMinutes = next.isTBD ? undefined : spanMinutes(next.startTime, next.endTime);
     onChange(next);
   };
 
@@ -406,7 +464,8 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       createdAt: value.createdAt,
     } as ScheduleItem);
     const next = withVehicles(merged, tplVehicles);
-    next.endTime = computeEndTime(next.startTime, next.durationMinutes);
+    next.endTime = tpl.endTime || computeEndTime(next.startTime, next.durationMinutes);
+    next.durationMinutes = spanMinutes(next.startTime, next.endTime);
     onChange(next);
     showFlash(`已帶入常用行程「${t.name}」，請確認時間與人員`);
   };
@@ -480,6 +539,8 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     const errs: string[] = [];
     if (!value.title.trim()) errs.push(`請填寫${kind === 'meeting' ? '會議' : '行程'}名稱`);
     if (!value.isTBD && !/^\d{4}$/.test(value.startTime)) errs.push('請填寫開始時間（或勾選「時間待定」）');
+    if (!value.isTBD && /^\d{4}$/.test(value.startTime) && /^\d{4}$/.test(value.endTime) && !spanMinutes(value.startTime, value.endTime))
+      errs.push('結束時間要晚於開始時間');
     if (value.needVehicle && vehicles.some(hasDupCrew)) errs.push('車長與駕駛不能是同一人');
     setErrors(errs);
     if (errs.length) {
@@ -511,8 +572,15 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     )
   );
   const carrySuggestions = Array.from(new Set([...dict.materialsAndRules, ...dict.uniforms]));
-  // 派車「集結上車／前往」：常用地點＋這筆已填地點都可選，也可自填
-  const allLocSuggestions = Array.from(new Set([...dict.locations, ...value.locations]));
+  // 派車「集合點／前往」：這筆已填地點＋常用地點都可選，也可自填
+  const allLocSuggestions = Array.from(new Set([...value.locations, ...dict.locations]));
+  const locChipOpts = allLocSuggestions.map((l) => ({ value: l }));
+  const peopleOpts = dict.people.map((p) => ({ value: p.rankName, label: p.unit ? `${p.rankName}（${p.unit}）` : p.rankName }));
+  const mainLocOpts = dict.locations
+    .filter((l) => !camp || l.startsWith(`${camp}－`))
+    .map((l) => ({ value: l }));
+  const timeOrderBad =
+    !value.isTBD && /^\d{4}$/.test(value.startTime) && /^\d{4}$/.test(value.endTime) && !spanMinutes(value.startTime, value.endTime);
 
   return (
     <form
@@ -613,33 +681,54 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
         )}
       </section>
 
-      {/* 1 時間 */}
-      <FieldCard num={1} label="時間" htmlFor={`${uid}-start`}>
-        <div className="flex flex-wrap items-center gap-3">
-          <input
-            id={`${uid}-start`}
-            type="time"
-            step={300}
-            disabled={value.isTBD}
-            value={hhmmToInput(value.startTime)}
-            onChange={(e) => patch({ startTime: inputToHhmm(e.target.value) })}
-            className={`${inputCls} max-w-[11rem] font-mono disabled:bg-slate-100 disabled:text-slate-400`}
-          />
-          <label className="inline-flex min-h-[48px] cursor-pointer items-center gap-2 text-sm font-bold text-slate-700">
+      {/* 1 時間（起訖） */}
+      <FieldCard num={1} label="時間（起訖）">
+        <div className="grid grid-cols-2 gap-2 sm:max-w-md">
+          <div>
+            <label htmlFor={`${uid}-start`} className="mb-1 block text-xs font-bold text-slate-600">
+              開始 <span className="text-red-600">*</span>
+            </label>
             <input
-              type="checkbox"
-              checked={value.isTBD}
-              onChange={(e) => patch({ isTBD: e.target.checked })}
-              className="h-5 w-5 accent-emerald-600"
+              id={`${uid}-start`}
+              type="time"
+              step={300}
+              disabled={value.isTBD}
+              value={hhmmToInput(value.startTime)}
+              onChange={(e) => patch({ startTime: inputToHhmm(e.target.value) })}
+              className={`${inputCls} font-mono disabled:bg-slate-100 disabled:text-slate-400`}
             />
-            時間待定
-          </label>
-          {!value.isTBD && finalPreview.endTime && (
-            <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-sm font-bold text-slate-700">
-              {value.startTime}-{finalPreview.endTime}
-            </span>
-          )}
+          </div>
+          <div>
+            <label htmlFor={`${uid}-end`} className="mb-1 block text-xs font-bold text-slate-600">
+              結束（選填）
+            </label>
+            <input
+              id={`${uid}-end`}
+              type="time"
+              step={300}
+              disabled={value.isTBD}
+              value={hhmmToInput(value.endTime)}
+              onChange={(e) => patch({ endTime: inputToHhmm(e.target.value) })}
+              aria-invalid={Boolean(timeOrderBad) || undefined}
+              aria-describedby={timeOrderBad ? `${uid}-time-err` : undefined}
+              className={`${inputCls} font-mono disabled:bg-slate-100 disabled:text-slate-400`}
+            />
+          </div>
         </div>
+        {timeOrderBad && (
+          <p id={`${uid}-time-err`} role="alert" className="text-sm font-bold text-red-700">
+            ⚠️ 結束時間要晚於開始時間
+          </p>
+        )}
+        <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-bold text-slate-700">
+          <input
+            type="checkbox"
+            checked={value.isTBD}
+            onChange={(e) => patch({ isTBD: e.target.checked })}
+            className="h-5 w-5 accent-emerald-600"
+          />
+          時間待定
+        </label>
       </FieldCard>
 
       {/* 2 地點 */}
@@ -699,6 +788,13 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           </button>
         </div>
 
+        <SuggestChips
+          label="常用地點"
+          options={mainLocOpts}
+          query={spot}
+          exclude={value.locations}
+          onPick={(l) => addLocation(l, null)}
+        />
         <TagList
           values={value.locations}
           labels={locLabels}
@@ -731,6 +827,11 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           autoComplete="off"
           placeholder="例：營長（沒有可留空）"
           className={inputCls}
+        />
+        <SuggestChips
+          options={peopleOpts}
+          query={value.host?.rankName || ''}
+          onPick={(n) => patch({ host: { ...value.host, rankName: n } })}
         />
       </FieldCard>
 
@@ -785,6 +886,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             />
           </div>
         </div>
+        <SuggestChips options={peopleOpts} query={value.convenor?.rankName || ''} onPick={onConvenorName} />
       </FieldCard>
 
       {/* 5 與會人員 */}
@@ -795,6 +897,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           onChange={(next) => patch({ attendees: next })}
           placeholder="例：各單位主管、上士李大華"
           listId={`${uid}-people`}
+          suggestions={people}
         />
       </FieldCard>
 
@@ -806,6 +909,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           onChange={(next) => patch({ carryItems: next })}
           placeholder="例：筆記本、會議資料"
           listId={`${uid}-carry`}
+          suggestions={carrySuggestions}
         />
       </FieldCard>
 
@@ -882,6 +986,18 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                         placeholder="例：AB-1234"
                         className={`${inputCls} font-mono`}
                       />
+                      <div className="mt-1.5">
+                        <SuggestChips
+                          label="常用車輛"
+                          options={dict.vehicles.map((d) => ({
+                            value: d.plate,
+                            label: `${d.icon}${d.plate}${d.custodianUnit ? ` ${d.custodianUnit}` : ''}`,
+                          }))}
+                          query={v.plate}
+                          exclude={vehicles.filter((_, i) => i !== idx).map((x) => x.plate)}
+                          onPick={(pl) => onPlateChange(idx, pl)}
+                        />
+                      </div>
                     </div>
                     <div>
                       <label htmlFor={`${v.id}-unit`} className="mb-1 block text-xs font-bold text-slate-600">
@@ -917,6 +1033,15 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                         aria-describedby={dup ? `${v.id}-dup` : undefined}
                         className={inputCls}
                       />
+                      <div className="mt-1.5">
+                        <SuggestChips
+                          options={peopleOpts}
+                          query={v.commander}
+                          exclude={[v.driver]}
+                          max={5}
+                          onPick={(n) => updateVehicle(idx, { commander: n })}
+                        />
+                      </div>
                     </div>
                     <div>
                       <label htmlFor={`${v.id}-drv`} className="mb-1 block text-xs font-bold text-slate-600">
@@ -932,10 +1057,19 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                         aria-describedby={dup ? `${v.id}-dup` : undefined}
                         className={inputCls}
                       />
+                      <div className="mt-1.5">
+                        <SuggestChips
+                          options={peopleOpts}
+                          query={v.driver}
+                          exclude={[v.commander]}
+                          max={5}
+                          onPick={(n) => updateVehicle(idx, { driver: n })}
+                        />
+                      </div>
                     </div>
                     <div>
                       <label htmlFor={`${v.id}-asm`} className="mb-1 block text-xs font-bold text-slate-600">
-                        集結上車地點（選填）
+                        🚩集合點（選填）
                       </label>
                       <input
                         id={`${v.id}-asm`}
@@ -947,10 +1081,20 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                         placeholder="例：甲棟前集合場"
                         className={inputCls}
                       />
+                      <div className="mt-1.5">
+                        <SuggestChips
+                          label="常用地點"
+                          options={locChipOpts}
+                          query={v.assemblyPoint || ''}
+                          exclude={[v.destination || '']}
+                          max={5}
+                          onPick={(l) => updateVehicle(idx, { assemblyPoint: l })}
+                        />
+                      </div>
                     </div>
                     <div>
                       <label htmlFor={`${v.id}-dest`} className="mb-1 block text-xs font-bold text-slate-600">
-                        前往地點（選填）
+                        ➡️ 前往地點（選填）
                       </label>
                       <input
                         id={`${v.id}-dest`}
@@ -962,6 +1106,16 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                         placeholder="例：某某賣場"
                         className={inputCls}
                       />
+                      <div className="mt-1.5">
+                        <SuggestChips
+                          label="常用地點"
+                          options={locChipOpts}
+                          query={v.destination || ''}
+                          exclude={[v.assemblyPoint || '']}
+                          max={5}
+                          onPick={(l) => updateVehicle(idx, { destination: l })}
+                        />
+                      </div>
                     </div>
                   </div>
                   {dup && (
@@ -982,34 +1136,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             </button>
           </div>
         )}
-      </FieldCard>
-
-      {/* 8 持續時間 */}
-      <FieldCard num={8} label="持續時間" htmlFor={`${uid}-dur`}>
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            id={`${uid}-dur`}
-            type="number"
-            inputMode="decimal"
-            min={0}
-            max={24}
-            step={0.5}
-            value={value.durationMinutes ? Number((value.durationMinutes / 60).toFixed(2)) : ''}
-            onChange={(e) => {
-              const h = parseFloat(e.target.value);
-              patch({ durationMinutes: Number.isFinite(h) && h > 0 ? Math.round(h * 60) : undefined });
-            }}
-            placeholder="例：1.5"
-            className={`${inputCls} max-w-[8rem] font-mono`}
-          />
-          <span className="text-sm font-bold text-slate-700">小時</span>
-          {value.durationMinutes ? (
-            <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-sm font-bold text-slate-700">
-              ＝ {formatDuration(value.durationMinutes)}
-              {!value.isTBD && finalPreview.endTime ? `，約 ${finalPreview.endTime} 結束` : ''}
-            </span>
-          ) : null}
-        </div>
       </FieldCard>
 
       {/* 備註（選填、多行） */}

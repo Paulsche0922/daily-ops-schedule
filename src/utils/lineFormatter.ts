@@ -138,11 +138,12 @@ export function formatSingleItemToLine(
           has(v.note) ? (v.note || '').trim() : '',
         ].filter(Boolean);
         lines.push(`　▫️${segs.join('｜')}`);
-        const route = [
-          has(v.assemblyPoint) ? `集結上車：${(v.assemblyPoint || '').trim()}` : '',
-          has(v.destination) ? `前往：${(v.destination || '').trim()}` : '',
-        ].filter(Boolean);
-        if (route.length > 0) lines.push(`　　${route.join(' ➡️ ')}`);
+        // 🚩集合點：A ➡️ B（只填其中一項就只印那一項）
+        const asm = has(v.assemblyPoint) ? (v.assemblyPoint || '').trim() : '';
+        const dest = has(v.destination) ? (v.destination || '').trim() : '';
+        if (asm && dest) lines.push(`　　🚩集合點：${asm} ➡️ ${dest}`);
+        else if (asm) lines.push(`　　🚩集合點：${asm}`);
+        else if (dest) lines.push(`　　➡️ ${dest}`);
       }
     }
   }

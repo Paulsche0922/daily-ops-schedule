@@ -3,9 +3,11 @@ import { ArrowLeft, Copy, CornerDownLeft, Plus, Trash2, Upload } from 'lucide-re
 import {
   addStringItemToDict,
   exportDictionaryBackupCode,
+  findLegacyDefaults,
   getPersonalDictionary,
   importDictionaryBackupCode,
   parseOptionLines,
+  removeLegacyDefaults,
   removePersonFromDict,
   removeSavedItem,
   removeStringItemFromDict,
@@ -18,7 +20,7 @@ import {
 import type { PersonalDictionary } from '../types/schedule';
 import { copyText } from '../utils/clipboard';
 import { setPendingPick, type FavPick, type FavReturn } from '../utils/favBridge';
-import { formatDuration, KIND_META } from '../utils/unified';
+import { KIND_META } from '../utils/unified';
 
 type Tab = 'people' | 'vehicles' | 'items' | 'locations' | 'carry' | 'options';
 
@@ -139,6 +141,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
   const [lSpot, setLSpot] = useState('');
   const [carry, setCarry] = useState('');
   const [importCode, setImportCode] = useState('');
+  const [legacyConfirm, setLegacyConfirm] = useState(false);
 
   useEffect(() => subscribePersonalDictionary(() => setDict(getPersonalDictionary())), []);
 
@@ -155,6 +158,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
     { id: 'carry', label: '🎒 物品', count: dict.materialsAndRules.length },
     { id: 'options', label: '🗂 下拉選項', count: (dict.camps?.length || 0) + (dict.units?.length || 0) },
   ];
+  const legacy = findLegacyDefaults(dict);
   const campOptions = dict.camps || [];
   const unitOptions = dict.units || [];
 
@@ -201,6 +205,56 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
           {msg}
         </p>
       </section>
+
+      {/* 舊版內建範例（只在本機還有時顯示） */}
+      {legacy.total > 0 && (
+        <section aria-label="清除舊內建範例" className="space-y-2 rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 text-amber-950">
+          <p className="text-sm font-extrabold">🧹 這支手機還留著 {legacy.total} 筆舊版內建範例</p>
+          <p className="text-xs">
+            是舊版第一次開啟時自動放進來的示範資料。清除只影響這支手機，你自己新增的資料不會被刪。
+          </p>
+          {legacyConfirm ? (
+            <>
+              <ul className="list-disc space-y-0.5 pl-5 text-sm">
+                {legacy.people.length > 0 && <li>人員：{legacy.people.join('、')}</li>}
+                {legacy.vehicles.length > 0 && <li>車輛：{legacy.vehicles.join('、')}</li>}
+                {legacy.locations.length > 0 && <li>地點：{legacy.locations.join('、')}</li>}
+                {legacy.carry.length > 0 && <li>物品：{legacy.carry.join('、')}</li>}
+                {legacy.savedItems.length > 0 && <li>行程：{legacy.savedItems.join('、')}</li>}
+              </ul>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const n = removeLegacyDefaults();
+                    setLegacyConfirm(false);
+                    flash(`已清除 ${n} 筆舊內建範例`);
+                  }}
+                  className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-red-600 px-4 text-sm font-extrabold text-white hover:bg-red-700"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  確認清除以上 {legacy.total} 筆
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLegacyConfirm(false)}
+                  className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700"
+                >
+                  取消
+                </button>
+              </div>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setLegacyConfirm(true)}
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border-2 border-amber-400 bg-white px-4 text-sm font-extrabold text-amber-900 hover:bg-amber-100"
+            >
+              🧹 清除舊內建範例
+            </button>
+          )}
+        </section>
+      )}
 
       {/* 人員 */}
       {tab === 'people' && (
@@ -381,8 +435,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
                     </div>
                     <div className="mt-0.5 text-xs text-slate-600">
                       {[
-                        t.item.startTime,
-                        formatDuration(t.item.durationMinutes),
+                        t.item.startTime ? `${t.item.startTime}${t.item.endTime ? `-${t.item.endTime}` : ''}` : '',
                         (t.item.locations || []).join(' ➡️ '),
                         t.item.host?.rankName ? `主持：${t.item.host.rankName}` : '',
                         t.item.needVehicle ? '需派車' : '',

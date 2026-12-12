@@ -201,21 +201,15 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
                     {v.driver ? `｜駕駛 ${v.driver}` : ''}
                     {v.assemblyPoint || v.destination ? (
                       <span className="block text-slate-600">
-                        {[
-                          v.assemblyPoint ? `集結上車：${v.assemblyPoint}` : '',
-                          v.destination ? `前往：${v.destination}` : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' ➡️ ')}
+                        {v.assemblyPoint ? `🚩集合點：${v.assemblyPoint}` : ''}
+                        {v.assemblyPoint && v.destination ? ' ' : ''}
+                        {v.destination ? `➡️ ${v.destination}` : ''}
                       </span>
                     ) : null}
                   </li>
                 ))}
               </ul>
             )}
-          </Row>
-          <Row icon="⏳" label="持續時間" muted={!u.durationLabel}>
-            {u.durationLabel || '未填'}
           </Row>
         </dl>
 

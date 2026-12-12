@@ -41,7 +41,7 @@ export const AddPage: React.FC<AddPageProps> = ({ onGoBoard, onOpenFavorites }) 
         <div>
           <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">➕ 新增行程／會議</h1>
           <p className="text-sm text-slate-600">
-            直接手填 8 個欄位，儲存後<strong>直接上表</strong>（不用等審核），並自動依時間排序、複製 LINE 文字。要用存好的人、車、地點、行程，按表單上方「＋常用」。
+            直接手填 7 個欄位，儲存後<strong>直接上表</strong>（不用等審核），並自動依時間排序、複製 LINE 文字。要用存好的人、車、地點、行程，按表單上方「＋常用」。
           </p>
         </div>
         <fieldset>
