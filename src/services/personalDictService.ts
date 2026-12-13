@@ -125,81 +125,430 @@ export function removeStringItemFromDict(
   savePersonalDictionary(dict);
 }
 
-/**
- * 匯出個人詞庫為跨手機備份碼（UTF-8 安全 Base64）
- */
-export function exportDictionaryBackupCode(): string {
-  const dict = getPersonalDictionary();
-  const json = JSON.stringify(dict);
-  const bytes = new TextEncoder().encode(json);
-  let binary = '';
-  for (const b of bytes) {
-    binary += String.fromCharCode(b);
+export interface DictionarySummary {
+  people: number;
+  groups: number;
+  vehicles: number;
+  places: number;
+  carry: number;
+  savedItems: number;
+  total: number;
+}
+
+export function summarizeDictionary(dict: PersonalDictionary = getPersonalDictionary()): DictionarySummary {
+  const people = dict.people.length;
+  const groups = (dict.groups || []).length;
+  const vehicles = dict.vehicles.length;
+  const areas = getAreas(dict);
+  const spots = dict.locations.filter((l) => l.includes('－')).length;
+  const places = areas.length + spots;
+  const carry = getCarryCatalog(dict).length;
+  const savedItems = (dict.savedItems || []).length;
+  return {
+    people,
+    groups,
+    vehicles,
+    places,
+    carry,
+    savedItems,
+    total: people + groups + vehicles + places + carry + savedItems,
+  };
+}
+
+export function formatDictionarySummary(s: DictionarySummary): string {
+  if (s.total === 0) return '0 筆';
+  const parts: string[] = [];
+  if (s.people > 0) parts.push(`個人 ${s.people}`);
+  if (s.groups > 0) parts.push(`團體／公差 ${s.groups}`);
+  if (s.vehicles > 0) parts.push(`車輛 ${s.vehicles}`);
+  if (s.places > 0) parts.push(`地點 ${s.places}`);
+  if (s.carry > 0) parts.push(`物品 ${s.carry}`);
+  if (s.savedItems > 0) parts.push(`常用行程 ${s.savedItems}`);
+  return `共 ${s.total} 筆（${parts.join('、')}）`;
+}
+
+function compactDictionaryForExport(dict: PersonalDictionary): Record<string, unknown> {
+  const payload: Record<string, unknown> = { _v: 2 };
+  if (dict.people.length > 0) {
+    payload.people = dict.people.map((p) => ({
+      rankName: p.rankName,
+      ...(p.unit ? { unit: p.unit } : {}),
+      ...(p.phone ? { phone: p.phone } : {}),
+      ...(p.rolePrefix ? { rolePrefix: p.rolePrefix } : {}),
+      ...(p.isVIP ? { isVIP: true } : {}),
+    }));
   }
-  return `OPS-DICT-V1:${btoa(binary)}`;
+  if ((dict.groups || []).length > 0) payload.groups = dict.groups;
+  if (dict.vehicles.length > 0) {
+    payload.vehicles = dict.vehicles.map((v) => ({
+      plate: v.plate,
+      icon: v.icon,
+      purpose: v.purpose || '',
+      custodianUnit: v.custodianUnit || '',
+      ...(v.vehicleType ? { vehicleType: v.vehicleType } : {}),
+      ...(v.note ? { note: v.note } : {}),
+      ...(v.custodianName ? { custodianName: v.custodianName } : {}),
+      ...(v.custodianPhone ? { custodianPhone: v.custodianPhone } : {}),
+    }));
+  }
+  if (dict.locations.length > 0) payload.locations = dict.locations;
+  if ((dict.camps || []).length > 0) payload.camps = dict.camps;
+  if ((dict.units || []).length > 0) payload.units = dict.units;
+  if ((dict.vehicleTypes || []).length > 0) payload.vehicleTypes = dict.vehicleTypes;
+  if (dict.materialsAndRules.length > 0) payload.materialsAndRules = dict.materialsAndRules;
+  if (dict.uniforms.length > 0) payload.uniforms = dict.uniforms;
+  if ((dict.savedItems || []).length > 0) payload.savedItems = dict.savedItems;
+  if (dict.quick && Object.keys(dict.quick).length > 0) payload.quick = dict.quick;
+  return payload;
 }
 
 /**
- * 從備份碼或純 JSON 還原／合併個人詞庫
+ * 匯出個人詞庫為跨手機備份碼（UTF-8 安全 Base64URL，不含 /、+、=，避免被 LINE 或貼上框誤拆）
  */
-export function importDictionaryBackupCode(code: string, merge = true): boolean {
-  const trimmed = code.trim();
-  if (!trimmed) return false;
+export function exportDictionaryBackupCode(dict: PersonalDictionary = getPersonalDictionary()): string {
+  const json = JSON.stringify(compactDictionaryForExport(dict));
+  const bytes = new TextEncoder().encode(json);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  const b64url = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `OPS-DICT-V1:${b64url}`;
+}
 
-  try {
-    let jsonStr = trimmed;
-    if (trimmed.startsWith('OPS-DICT-V1:')) {
-      const b64 = trimmed.slice('OPS-DICT-V1:'.length).trim();
-      const binary = atob(b64);
-      const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-      jsonStr = new TextDecoder().decode(bytes);
+/**
+ * 匯出個人詞庫為標準 JSON 備份檔文字（不受通訊軟體單則訊息字數限制）
+ */
+export function exportDictionaryBackupJson(dict: PersonalDictionary = getPersonalDictionary()): string {
+  return JSON.stringify(
+    {
+      _opsBackupVersion: 2,
+      exportedAt: new Date().toISOString(),
+      dictionary: compactDictionaryForExport(dict),
+    },
+    null,
+    2
+  );
+}
+
+/** 偵測一段文字是否像「換手機備份碼」或備份檔內容 */
+export function looksLikeBackupCode(rawText: string): boolean {
+  const t = rawText.replace(/[\u200B-\u200D\uFEFF\u2060]/g, '').trim();
+  return /OPS-DICT-V1\s*[:：]/i.test(t) || /"_opsBackupVersion"\s*:/.test(t);
+}
+
+const KNOWN_DICT_KEYS = [
+  '_v',
+  'people',
+  'vehicles',
+  'locations',
+  'uniforms',
+  'materialsAndRules',
+  'savedItems',
+  'camps',
+  'units',
+  'vehicleTypes',
+  'groups',
+  'quick',
+] as const;
+
+const ALL_QUICK_KEYS: QuickKey[] = ['host', 'convenor', 'attendee', 'group', 'crew', 'area', 'loc', 'carry'];
+
+function normalizeDictionaryPayload(raw: Partial<PersonalDictionary>): PersonalDictionary {
+  const people: ContactPerson[] = [];
+  const seenPeople = new Set<string>();
+  for (const p of Array.isArray(raw.people) ? raw.people : []) {
+    if (!p || typeof p.rankName !== 'string') continue;
+    const rankName = p.rankName.trim();
+    if (!rankName || seenPeople.has(rankName)) continue;
+    seenPeople.add(rankName);
+    people.push({
+      rankName,
+      ...(typeof p.unit === 'string' && p.unit.trim() ? { unit: p.unit.trim() } : {}),
+      ...(typeof p.phone === 'string' && p.phone.trim() ? { phone: p.phone.trim() } : {}),
+      ...(typeof p.rolePrefix === 'string' && p.rolePrefix.trim() ? { rolePrefix: p.rolePrefix.trim() } : {}),
+      ...(p.isVIP ? { isVIP: true } : {}),
+    });
+  }
+
+  const vehicles: PersonalDictionary['vehicles'] = [];
+  const seenPlates = new Set<string>();
+  for (const v of Array.isArray(raw.vehicles) ? raw.vehicles : []) {
+    if (!v || typeof v.plate !== 'string') continue;
+    const plate = v.plate.trim().toUpperCase();
+    if (!plate || seenPlates.has(plate)) continue;
+    seenPlates.add(plate);
+    const vehicleType = typeof v.vehicleType === 'string' ? v.vehicleType.trim() : '';
+    vehicles.push({
+      plate,
+      icon: v.icon === '🚛' || v.icon === '🚗' ? v.icon : vehicleIconFor(vehicleType),
+      purpose: typeof v.purpose === 'string' ? v.purpose.trim() : '',
+      custodianUnit: typeof v.custodianUnit === 'string' ? v.custodianUnit.trim() : '',
+      ...(vehicleType ? { vehicleType } : {}),
+      ...(typeof v.note === 'string' && v.note.trim() ? { note: v.note.trim() } : {}),
+      ...(typeof v.custodianName === 'string' && v.custodianName.trim() ? { custodianName: v.custodianName.trim() } : {}),
+      ...(typeof v.custodianPhone === 'string' && v.custodianPhone.trim()
+        ? { custodianPhone: v.custodianPhone.trim() }
+        : {}),
+    });
+  }
+
+  const strList = (arr: unknown): string[] =>
+    Array.isArray(arr) ? cleanUnique(arr.filter((x): x is string => typeof x === 'string')) : [];
+
+  const savedItems: SavedItemTemplate[] = [];
+  const seenSaved = new Set<string>();
+  for (const t of Array.isArray(raw.savedItems) ? raw.savedItems : []) {
+    if (!t || typeof t !== 'object') continue;
+    const id = typeof t.id === 'string' && t.id.trim() ? t.id.trim() : `saved-${Date.now()}-${savedItems.length}`;
+    const name = typeof t.name === 'string' ? t.name.trim() : '';
+    if (!name || !t.item || typeof t.item !== 'object') continue;
+    const dedupKey = `${id}::${name}`;
+    if (seenSaved.has(dedupKey)) continue;
+    seenSaved.add(dedupKey);
+    savedItems.push({
+      id,
+      name,
+      item: t.item,
+      createdAt: typeof t.createdAt === 'number' ? t.createdAt : Date.now(),
+    });
+  }
+
+  const quick: Partial<Record<QuickKey, string[]>> = {};
+  if (raw.quick && typeof raw.quick === 'object') {
+    for (const k of ALL_QUICK_KEYS) {
+      const list = strList((raw.quick as Record<string, unknown>)[k]).slice(0, QUICK_MAX);
+      if (list.length > 0) quick[k] = list;
     }
+  }
 
-    const incoming = JSON.parse(jsonStr) as Partial<PersonalDictionary>;
+  return {
+    people,
+    vehicles,
+    locations: strList(raw.locations),
+    uniforms: strList(raw.uniforms),
+    materialsAndRules: strList(raw.materialsAndRules),
+    savedItems,
+    camps: strList(raw.camps),
+    units: strList(raw.units),
+    vehicleTypes: strList(raw.vehicleTypes),
+    groups: strList(raw.groups),
+    quick,
+  };
+}
+
+export type BackupParseResult =
+  | { ok: true; dict: PersonalDictionary; summary: DictionarySummary }
+  | { ok: false; error: string };
+
+/**
+ * 解析備份碼或備份檔（容忍前後多餘訊息文字、換行、全形冒號、零寬字元、Base64 與 Base64URL）
+ */
+export function parseDictionaryBackupCode(rawInput: string): BackupParseResult {
+  const cleaned = rawInput.replace(/[\u200B-\u200D\uFEFF\u2060]/g, '').replace(/\u00A0/g, ' ').trim();
+  if (!cleaned) {
+    return { ok: false, error: '請先貼上備份碼，或選擇備份檔（.json）' };
+  }
+
+  let jsonStr = '';
+  const markerMatch = cleaned.match(/OPS-DICT-V1\s*[:：]\s*([\s\S]*)/i);
+  if (markerMatch) {
+    const afterMarker = markerMatch[1].trim();
+    if (!afterMarker) {
+      return { ok: false, error: '備份碼後面沒有內容，請重新複製完整備份碼。' };
+    }
+    if (/^[A-Za-z0-9+/\-_=\s]*(?:\.\.\.|…)/.test(afterMarker)) {
+      return {
+        ok: false,
+        error:
+          '備份碼尾端出現「…」，代表在 LINE 被折疊截斷了！請回到 LINE 點開訊息的「顯示全部」再複製，或改用「下載備份檔」傳送。',
+      };
+    }
+    const tokenMatch = afterMarker.match(/^[A-Za-z0-9+/\-_=\s]+/);
+    if (!tokenMatch) {
+      return { ok: false, error: '備份碼格式不正確，請確認以 OPS-DICT-V1: 開頭並完整複製。' };
+    }
+    const compact = tokenMatch[0].replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+    if (!compact || compact.length % 4 === 1) {
+      return {
+        ok: false,
+        error: '備份碼長度不完整（可能複製時漏字，或超過通訊軟體字數上限被截斷），請重新完整複製或改傳「備份檔 (.json)」。',
+      };
+    }
+    const padded = compact + '='.repeat((4 - (compact.length % 4)) % 4);
+    try {
+      const binary = atob(padded);
+      const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+      jsonStr = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      return {
+        ok: false,
+        error: '備份碼無法解碼（可能複製時少選到尾端文字或被截斷），請重新完整複製或改傳「備份檔 (.json)」。',
+      };
+    }
+  } else {
+    jsonStr = cleaned;
+  }
+
+  let parsedObj: unknown;
+  try {
+    parsedObj = JSON.parse(jsonStr);
+  } catch {
+    return {
+      ok: false,
+      error: markerMatch
+        ? '備份碼內容不完整（尾端可能被 LINE 或簡訊截斷），請重新完整複製，或改用「下載備份檔 (.json)」傳送。'
+        : '格式無法辨識：請貼上「OPS-DICT-V1:...」開頭的備份碼，或選擇常用備份檔（.json）。',
+    };
+  }
+
+  if (!parsedObj || typeof parsedObj !== 'object' || Array.isArray(parsedObj)) {
+    return { ok: false, error: '備份資料格式不正確。' };
+  }
+
+  const record = parsedObj as Record<string, unknown>;
+  const target =
+    record.dictionary && typeof record.dictionary === 'object' && !Array.isArray(record.dictionary)
+      ? (record.dictionary as Record<string, unknown>)
+      : record;
+
+  const hasKnownKey = KNOWN_DICT_KEYS.some((k) => k in target);
+  if (!hasKnownKey) {
+    return { ok: false, error: '這份資料不是常用儲存備份檔，請確認是否貼錯內容。' };
+  }
+
+  const dict = normalizeDictionaryPayload(target as Partial<PersonalDictionary>);
+  return { ok: true, dict, summary: summarizeDictionary(dict) };
+}
+
+export type RestoreResult =
+  | { ok: true; mode: 'merge' | 'overwrite'; imported: DictionarySummary; after: DictionarySummary }
+  | { ok: false; error: string };
+
+/**
+ * 執行還原（支援「合併保留現有」或「完整覆蓋」），保留原清單順序並回傳明確筆數或錯誤原因
+ */
+export function restorePersonalDictionary(rawInput: string, mode: 'merge' | 'overwrite' = 'merge'): RestoreResult {
+  const parsed = parseDictionaryBackupCode(rawInput);
+  if (!parsed.ok) return parsed;
+
+  const incoming = parsed.dict;
+  let nextDict: PersonalDictionary;
+
+  if (mode === 'overwrite') {
+    nextDict = incoming;
+  } else {
     const current = getPersonalDictionary();
 
-    if (!merge) {
-      savePersonalDictionary({
-        people: Array.isArray(incoming.people) ? incoming.people : [],
-        vehicles: Array.isArray(incoming.vehicles) ? incoming.vehicles : [],
-        locations: Array.isArray(incoming.locations) ? incoming.locations : [],
-        uniforms: Array.isArray(incoming.uniforms) ? incoming.uniforms : [],
-        materialsAndRules: Array.isArray(incoming.materialsAndRules) ? incoming.materialsAndRules : [],
-        savedItems: Array.isArray(incoming.savedItems) ? incoming.savedItems : [],
-        camps: Array.isArray(incoming.camps) ? incoming.camps : [],
-        units: Array.isArray(incoming.units) ? incoming.units : [],
-        vehicleTypes: Array.isArray(incoming.vehicleTypes) ? incoming.vehicleTypes : [],
-        groups: Array.isArray(incoming.groups) ? incoming.groups.filter((x) => typeof x === 'string') : [],
-        quick: incoming.quick && typeof incoming.quick === 'object' ? incoming.quick : {},
-      });
-      return true;
+    // 1. 個人名單（保留備份順序，同名以備份補齊／更新，並保留新手機既有其他人員）
+    const curPeopleMap = new Map(current.people.map((p) => [p.rankName, p]));
+    const seenPeople = new Set<string>();
+    const people: ContactPerson[] = [];
+    for (const p of incoming.people) {
+      const prev = curPeopleMap.get(p.rankName);
+      people.push(prev ? { ...prev, ...p } : { ...p });
+      seenPeople.add(p.rankName);
+    }
+    for (const p of current.people) {
+      if (!seenPeople.has(p.rankName)) people.push({ ...p });
     }
 
-    for (const p of incoming.people || []) {
-      if (p?.rankName) upsertPersonInDict(p);
+    // 2. 車輛（保留備份順序，同車號以備份更新，並保留新手機既有其他車輛）
+    const curVehicleMap = new Map(current.vehicles.map((v) => [v.plate.toUpperCase(), v]));
+    const seenPlates = new Set<string>();
+    const vehicles: PersonalDictionary['vehicles'] = [];
+    for (const v of incoming.vehicles) {
+      const key = v.plate.toUpperCase();
+      const prev = curVehicleMap.get(key);
+      vehicles.push(prev ? { ...prev, ...v, plate: key } : { ...v, plate: key });
+      seenPlates.add(key);
     }
-    for (const v of incoming.vehicles || []) {
-      if (v?.plate) upsertVehicleInDict(v);
+    for (const v of current.vehicles) {
+      const key = v.plate.toUpperCase();
+      if (!seenPlates.has(key)) vehicles.push({ ...v });
     }
-    const merged = getPersonalDictionary();
-    const mergeUnique = (a: string[], b: string[] = []) => Array.from(new Set([...b, ...a]));
-    merged.locations = mergeUnique(current.locations, incoming.locations);
-    merged.uniforms = mergeUnique(current.uniforms, incoming.uniforms);
-    merged.materialsAndRules = mergeUnique(current.materialsAndRules, incoming.materialsAndRules);
-    merged.camps = Array.from(new Set([...(current.camps || []), ...(incoming.camps || [])]));
-    merged.units = Array.from(new Set([...(current.units || []), ...(incoming.units || [])]));
-    merged.vehicleTypes = Array.from(new Set([...(current.vehicleTypes || []), ...(incoming.vehicleTypes || [])]));
-    merged.groups = mergeUnique(current.groups || [], incoming.groups || []);
-    const savedMap = new Map<string, SavedItemTemplate>();
-    for (const t of [...(current.savedItems || []), ...(incoming.savedItems || [])]) {
-      if (t?.id) savedMap.set(t.id, t);
+
+    // 3. 物品（依品項名稱合併，備份數量優先，保留順序）
+    const incCarry = getCarryCatalog(incoming);
+    const curCarry = getCarryCatalog(current);
+    const carryMap = new Map<string, string>();
+    const carryOrder: string[] = [];
+    for (const c of [...incCarry, ...curCarry]) {
+      if (!carryMap.has(c.name)) {
+        carryMap.set(c.name, c.qty ? formatCarry(c.name, c.qty) : c.raw);
+        carryOrder.push(c.name);
+      } else if (c.qty && !splitCarry(carryMap.get(c.name) || '')?.qty) {
+        carryMap.set(c.name, formatCarry(c.name, c.qty));
+      }
     }
-    merged.savedItems = Array.from(savedMap.values());
-    savePersonalDictionary(merged);
-    return true;
-  } catch {
-    return false;
+
+    // 4. 常用行程（依 id 或名稱去重，備份優先）
+    const savedItems: SavedItemTemplate[] = [];
+    const seenIds = new Set<string>();
+    const seenNames = new Set<string>();
+    for (const t of [...(incoming.savedItems || []), ...(current.savedItems || [])]) {
+      if (!t?.name) continue;
+      if (seenIds.has(t.id) || seenNames.has(t.name)) continue;
+      seenIds.add(t.id);
+      seenNames.add(t.name);
+      savedItems.push(t);
+    }
+
+    // 5. 快選紀錄一併合併
+    const quick: Partial<Record<QuickKey, string[]>> = {};
+    for (const k of ALL_QUICK_KEYS) {
+      const list = cleanUnique([...(incoming.quick?.[k] || []), ...(current.quick?.[k] || [])]).slice(0, QUICK_MAX);
+      if (list.length > 0) quick[k] = list;
+    }
+
+    nextDict = {
+      people,
+      vehicles,
+      locations: cleanUnique([...incoming.locations, ...current.locations]),
+      uniforms: [],
+      materialsAndRules: carryOrder.map((n) => carryMap.get(n) as string),
+      savedItems,
+      camps: cleanUnique([...(incoming.camps || []), ...(current.camps || [])]),
+      units: cleanUnique([...(incoming.units || []), ...(current.units || [])]),
+      vehicleTypes: cleanUnique([...(incoming.vehicleTypes || []), ...(current.vehicleTypes || [])]),
+      groups: cleanUnique([...(incoming.groups || []), ...(current.groups || [])]),
+      quick,
+    };
   }
+
+  if (typeof window !== 'undefined') {
+    try {
+      const serialized = JSON.stringify(nextDict);
+      window.localStorage.setItem(DICT_STORAGE_KEY, serialized);
+      if (!window.localStorage.getItem(DICT_STORAGE_KEY)) {
+        return {
+          ok: false,
+          error: '瀏覽器未允許寫入本機儲存空間，請關閉「無痕／私密瀏覽」後再試。',
+        };
+      }
+      notify();
+    } catch {
+      return {
+        ok: false,
+        error: '瀏覽器阻擋寫入本機儲存空間（可能處於無痕／私密瀏覽或空間已滿），請改用一般瀏覽模式再試。',
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    mode,
+    imported: parsed.summary,
+    after: summarizeDictionary(nextDict),
+  };
+}
+
+/**
+ * 相容舊呼叫介面：從備份碼或純 JSON 還原／合併個人詞庫
+ */
+export function importDictionaryBackupCode(code: string, merge = true): boolean {
+  return restorePersonalDictionary(code, merge ? 'merge' : 'overwrite').ok;
 }
 
 /** ⭐ 常用行程：新增或覆寫（同名覆寫） */

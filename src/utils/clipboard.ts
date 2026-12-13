@@ -5,9 +5,11 @@ function legacyCopy(text: string): boolean {
   const previousFocus = document.activeElement as HTMLElement | null;
   const field = Object.assign(document.createElement('textarea'), { value: text });
   field.setAttribute('readonly', '');
-  field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+  field.style.cssText = 'position:fixed;inset-block-start:0;inset-inline-start:0;opacity:0;pointer-events:none';
   document.body.append(field);
+  field.focus({ preventScroll: true });
   field.select();
+  field.setSelectionRange(0, text.length);
   try {
     return document.execCommand('copy');
   } catch {
@@ -41,9 +43,9 @@ export async function shareText(title: string, text: string): Promise<'shared' |
   return (await copyText(text)) ? 'copied' : 'failed';
 }
 
-/** 下載純文字檔 */
-export function downloadText(filename: string, text: string): void {
-  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+/** 下載純文字或 JSON 檔 */
+export function downloadText(filename: string, text: string, mime = 'text/plain;charset=utf-8'): void {
+  const blob = new Blob([text], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = Object.assign(document.createElement('a'), { href: url, download: filename });
   document.body.append(a);

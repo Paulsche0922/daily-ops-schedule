@@ -1,21 +1,14 @@
 import React from 'react';
-import { CalendarDays, Cloud, HardDrive, PlusCircle, Settings, Star } from 'lucide-react';
+import { CalendarDays, PlusCircle, Star } from 'lucide-react';
 
 export type ActiveTab = 'board' | 'add' | 'favorites';
 
 interface BottomNavProps {
   activeTab: ActiveTab;
   onChangeTab: (tab: ActiveTab) => void;
-  cloudConnected: boolean;
-  onOpenCloudModal: () => void;
 }
 
-export const BottomNav: React.FC<BottomNavProps> = ({
-  activeTab,
-  onChangeTab,
-  cloudConnected,
-  onOpenCloudModal,
-}) => {
+export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab }) => {
   const navItems: {
     id: ActiveTab;
     label: string;
@@ -45,8 +38,8 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 
   return (
     <>
-      {/* 頂部系統品牌與雲端連線狀態列 */}
-      <header className="sticky top-0 z-30 print:hidden border-b border-slate-800 bg-ops-900 text-white shadow-sm">
+      {/* 頂部系統品牌列 */}
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-ops-900 text-white shadow-sm print:hidden">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 font-mono text-sm font-bold tracking-tight text-white shadow-sm">
@@ -90,35 +83,13 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               );
             })}
           </nav>
-
-          {/* 雲端連線設定按鈕 */}
-          <button
-            id="btn-cloud-config"
-            type="button"
-            onClick={onOpenCloudModal}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition sm:text-sm ${
-              cloudConnected
-                ? 'border-emerald-500/40 bg-emerald-950/70 text-emerald-200 hover:bg-emerald-900/80'
-                : 'border-amber-500/40 bg-slate-800 text-amber-200 hover:bg-slate-700'
-            }`}
-          >
-            {cloudConnected ? (
-              <Cloud className="h-4 w-4 text-emerald-400" aria-hidden="true" />
-            ) : (
-              <HardDrive className="h-4 w-4 text-amber-400" aria-hidden="true" />
-            )}
-            <span className="hidden sm:inline">
-              {cloudConnected ? '雲端即時同步中' : '本地備援模式'}
-            </span>
-            <Settings className="h-4 w-4 opacity-80" aria-hidden="true" />
-          </button>
         </div>
       </header>
 
       {/* 手機底部固定三大主畫面導覽列 */}
       <nav
         aria-label="行動主選單"
-        className="pb-safe print:hidden fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden"
+        className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden print:hidden"
       >
         <div className="grid grid-cols-3 gap-1 px-2 pt-1.5">
           {navItems.map((item) => {
