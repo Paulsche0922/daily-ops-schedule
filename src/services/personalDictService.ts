@@ -14,6 +14,25 @@ function freshDefaults(): PersonalDictionary {
   return JSON.parse(JSON.stringify(DEFAULT_PERSONAL_DICTIONARY)) as PersonalDictionary;
 }
 
+/** 常用行程統一依開始時間排序（有四碼時間的由早到晚，時間待定／未填排在最後） */
+export function compareSavedTemplates(a: SavedItemTemplate, b: SavedItemTemplate): number {
+  const aStart = a.item?.startTime && /^\d{4}$/.test(a.item.startTime) && !a.item.isTBD ? a.item.startTime : '9999';
+  const bStart = b.item?.startTime && /^\d{4}$/.test(b.item.startTime) && !b.item.isTBD ? b.item.startTime : '9999';
+  if (aStart !== bStart) return aStart.localeCompare(bStart);
+
+  const aEnd = a.item?.endTime && /^\d{4}$/.test(a.item.endTime) ? a.item.endTime : '9999';
+  const bEnd = b.item?.endTime && /^\d{4}$/.test(b.item.endTime) ? b.item.endTime : '9999';
+  if (aEnd !== bEnd) return aEnd.localeCompare(bEnd);
+
+  const nameCmp = (a.name || '').localeCompare(b.name || '', 'zh-Hant');
+  if (nameCmp !== 0) return nameCmp;
+  return (a.createdAt || 0) - (b.createdAt || 0);
+}
+
+export function sortSavedTemplates(list: SavedItemTemplate[]): SavedItemTemplate[] {
+  return [...list].sort(compareSavedTemplates);
+}
+
 export function getPersonalDictionary(): PersonalDictionary {
   if (typeof window === 'undefined') return freshDefaults();
   try {
@@ -30,7 +49,9 @@ export function getPersonalDictionary(): PersonalDictionary {
       materialsAndRules: Array.isArray(parsed.materialsAndRules)
         ? parsed.materialsAndRules
         : DEFAULT_PERSONAL_DICTIONARY.materialsAndRules,
-      savedItems: Array.isArray(parsed.savedItems) ? parsed.savedItems : DEFAULT_PERSONAL_DICTIONARY.savedItems || [],
+      savedItems: sortSavedTemplates(
+        Array.isArray(parsed.savedItems) ? parsed.savedItems : DEFAULT_PERSONAL_DICTIONARY.savedItems || []
+      ),
       camps: Array.isArray(parsed.camps) ? parsed.camps.filter((x) => typeof x === 'string') : [],
       units: Array.isArray(parsed.units) ? parsed.units.filter((x) => typeof x === 'string') : [],
       vehicleTypes: Array.isArray(parsed.vehicleTypes) ? parsed.vehicleTypes.filter((x) => typeof x === 'string') : [],
@@ -776,7 +797,7 @@ export function importDictionaryBackupCode(code: string, merge = true): boolean 
   return restorePersonalDictionary(code, merge ? 'merge' : 'overwrite').ok;
 }
 
-/** ⭐ 常用行程：新增或覆寫（同名覆寫） */
+/** ⭐ 常用行程：新增或覆寫（同名覆寫，並依時間自動排序） */
 export function upsertSavedItem(template: SavedItemTemplate): void {
   const dict = getPersonalDictionary();
   const list = dict.savedItems ? [...dict.savedItems] : [];
@@ -786,11 +807,11 @@ export function upsertSavedItem(template: SavedItemTemplate): void {
   } else {
     list.unshift(template);
   }
-  dict.savedItems = list;
+  dict.savedItems = sortSavedTemplates(list);
   savePersonalDictionary(dict);
 }
 
-/** ⭐ 常用行程：批次貼上匯入（同名更新、新名稱依序加入，保留貼上順序，完全不寫入工管表） */
+/** ⭐ 常用行程：批次貼上匯入（同名更新、新名稱依序加入，自動依時間排序，完全不寫入工管表） */
 export function importSavedItems(templates: SavedItemTemplate[]): { added: number; updated: number } {
   const dict = getPersonalDictionary();
   const existing = dict.savedItems ? [...dict.savedItems] : [];
@@ -821,7 +842,7 @@ export function importSavedItems(templates: SavedItemTemplate[]): { added: numbe
     }
   }
 
-  dict.savedItems = [...fresh, ...existing];
+  dict.savedItems = sortSavedTemplates([...fresh, ...existing]);
   savePersonalDictionary(dict);
   return { added, updated };
 }

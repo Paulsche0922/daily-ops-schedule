@@ -55,11 +55,13 @@ import {
   removeSpot,
   removeVehicleFromDict,
   restorePersonalDictionaryAsync,
+  sortSavedTemplates,
   subscribePersonalDictionary,
   summarizeDictionary,
   upsertSavedItem,
   type BackupParseResult,
 } from '../services/personalDictService';
+import { batchSaveDayItems, subscribeDailySchedule } from '../services/storageService';
 import type { PersonalDictionary, SavedItemTemplate, ScheduleItem } from '../types/schedule';
 import { copyText, downloadText, shareText } from '../utils/clipboard';
 import {
@@ -71,9 +73,9 @@ import {
   parseVehiclesPaste,
   type PasteResult,
 } from '../utils/dictPaste';
-import { setPendingPick, type FavPick, type FavReturn } from '../utils/favBridge';
+import { setPendingPick, takeFavTargetDate, type FavPick, type FavReturn } from '../utils/favBridge';
 import { parseSavedItemsPaste } from '../utils/savedItemPaste';
-import { createBlankUnifiedItem, KIND_META } from '../utils/unified';
+import { computeEndTime, createBlankUnifiedItem, KIND_META, newItemId, nextSortOrder } from '../utils/unified';
 
 type Tab = 'people' | 'vehicles' | 'locations' | 'carry' | 'items';
 
@@ -325,12 +327,34 @@ const ListRow: React.FC<{
   onDelete: () => void;
   onEdit?: () => void;
   label: string;
+  checked?: boolean;
+  onToggleCheck?: () => void;
   pickText?: string;
   onPick?: () => void;
-}> = ({ children, onDelete, onEdit, label, pickText, onPick }) => (
-  <li className="rounded-xl border border-slate-200 bg-white px-3 py-2">
-    <div className="flex items-center justify-between gap-2">
-      <div className="min-w-0 flex-1 break-words text-sm">{children}</div>
+}> = ({ children, onDelete, onEdit, label, checked, onToggleCheck, pickText, onPick }) => (
+  <li
+    className={`rounded-xl border bg-white px-3 py-2 transition ${
+      checked ? 'border-emerald-500 bg-emerald-50/40 ring-1 ring-emerald-300' : 'border-slate-200'
+    }`}
+  >
+    <div className="flex items-start justify-between gap-2">
+      {onToggleCheck && (
+        <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-slate-50 ring-1 ring-slate-300 hover:bg-emerald-50">
+          <input
+            type="checkbox"
+            checked={Boolean(checked)}
+            onChange={onToggleCheck}
+            aria-label={`勾選常用行程「${label}」`}
+            className="h-5 w-5 cursor-pointer accent-emerald-600"
+          />
+        </label>
+      )}
+      <div
+        onClick={onToggleCheck}
+        className={`min-w-0 flex-1 break-words py-0.5 text-sm ${onToggleCheck ? 'cursor-pointer select-none' : ''}`}
+      >
+        {children}
+      </div>
       <div className="flex shrink-0 items-center gap-1">
         {onEdit && (
           <button
@@ -350,14 +374,14 @@ const ListRow: React.FC<{
       </div>
     </div>
     {pickText && onPick && (
-      <div className="mt-1.5">
+      <div className={`mt-1.5 ${onToggleCheck ? 'pl-[3.25rem]' : ''}`}>
         <button
           type="button"
           onClick={onPick}
           aria-label={`${pickText}：${label}`}
-          className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-amber-400 px-3.5 text-sm font-extrabold text-amber-950 hover:bg-amber-300"
+          className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-amber-400 px-3 text-xs font-extrabold text-amber-950 hover:bg-amber-300"
         >
-          <CornerDownLeft className="h-4 w-4" aria-hidden="true" />
+          <CornerDownLeft className="h-3.5 w-3.5" aria-hidden="true" />
           {pickText}
         </button>
       </div>
@@ -414,23 +438,143 @@ function templateToEditableItem(tpl: SavedItemTemplate): ScheduleItem {
   };
 }
 
-interface FavoritesPageProps {
-  /** 從新增表單按「⭐ 選常用行程」進來：可挑一筆常用行程帶回表單 */
-  pickFor?: FavReturn | null;
-  onPicked?: () => void;
-  onBack?: () => void;
+function templateToScheduledItem(tpl: SavedItemTemplate, targetDate: string, sortOrder: number, now: number): ScheduleItem {
+  const kind = tpl.item.kind ?? 'task';
+  const base = createBlankUnifiedItem(targetDate, kind);
+  const cloned = JSON.parse(JSON.stringify(tpl.item || {})) as Partial<ScheduleItem>;
+  const hasStart = Boolean(cloned.startTime && /^\d{4}$/.test(cloned.startTime));
+  const startTime = hasStart ? cloned.startTime! : '';
+  const endTime = hasStart ? cloned.endTime || computeEndTime(startTime, cloned.durationMinutes) : '';
+  return {
+    ...base,
+    ...cloned,
+    id: newItemId(),
+    date: targetDate,
+    reviewStatus: 'approved',
+    isEnabled: true,
+    source: 'template',
+    kind,
+    categoryIcon: cloned.categoryIcon || KIND_META[kind].icon,
+    title: (cloned.title || tpl.name || '').trim(),
+    startTime,
+    endTime,
+    isTBD: !hasStart,
+    locations: Array.isArray(cloned.locations) ? cloned.locations : [],
+    attendees: Array.isArray(cloned.attendees) ? cloned.attendees : [],
+    carryItems: Array.isArray(cloned.carryItems) ? cloned.carryItems : [],
+    vehicleGroups: Array.isArray(cloned.vehicleGroups) ? cloned.vehicleGroups : [],
+    needVehicle: Boolean(cloned.needVehicle || (cloned.vehicleGroups && cloned.vehicleGroups.length > 0)),
+    remark: cloned.remark || '',
+    diagnosticWarnings: [],
+    sortOrder,
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
-export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, onPicked, onBack }) => {
+interface FavoritesPageProps {
+  /** 從表單或工管表按「選常用行程」進來 */
+  pickFor?: FavReturn | null;
+  defaultTargetDate?: string;
+  onPicked?: () => void;
+  onBack?: () => void;
+  onBatchScheduled?: (targetDate: string, count: number) => void;
+}
+
+export const FavoritesPage: React.FC<FavoritesPageProps> = ({
+  pickFor = null,
+  defaultTargetDate,
+  onPicked,
+  onBack,
+  onBatchScheduled,
+}) => {
+  const todayStr = useMemo(() => dayjs().format('YYYY-MM-DD'), []);
+  const tomorrowStr = useMemo(() => dayjs().add(1, 'day').format('YYYY-MM-DD'), []);
   const [dict, setDict] = useState<PersonalDictionary>(() => getPersonalDictionary());
   const [tab, setTab] = useState<Tab>(() => (pickFor ? 'items' : 'people'));
   const picking = Boolean(pickFor);
+  const singleFormPicking = pickFor === 'add' || pickFor === 'board';
   const handlePick = (p: FavPick) => {
     setPendingPick(p);
     onPicked?.();
   };
   const [msg, setMsg] = useState('');
   const [legacyConfirm, setLegacyConfirm] = useState(false);
+
+  // 常用行程：依時間排序＋多選直接排上工管表
+  const sortedSavedItems = useMemo(() => sortSavedTemplates(dict.savedItems || []), [dict.savedItems]);
+  const [scheduleDate, setScheduleDate] = useState<string>(
+    () => takeFavTargetDate() || defaultTargetDate || todayStr
+  );
+  const [selectedTplIds, setSelectedTplIds] = useState<Set<string>>(() => new Set());
+  const [schedulingBatch, setSchedulingBatch] = useState(false);
+  const selectAllTplRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const validIds = new Set(sortedSavedItems.map((t) => t.id));
+    setSelectedTplIds((prev) => {
+      const next = new Set(Array.from(prev).filter((id) => validIds.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [sortedSavedItems]);
+
+  useEffect(() => {
+    const el = selectAllTplRef.current;
+    if (!el) return;
+    const total = sortedSavedItems.length;
+    const count = selectedTplIds.size;
+    el.indeterminate = count > 0 && count < total;
+  }, [selectedTplIds, sortedSavedItems.length]);
+
+  const toggleTplSelect = (id: string) => {
+    setSelectedTplIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllTpls = () => {
+    if (selectedTplIds.size === sortedSavedItems.length) {
+      setSelectedTplIds(new Set());
+    } else {
+      setSelectedTplIds(new Set(sortedSavedItems.map((t) => t.id)));
+    }
+  };
+
+  const handleBatchScheduleToDate = async () => {
+    const pickedTpls = sortedSavedItems.filter((t) => selectedTplIds.has(t.id));
+    if (pickedTpls.length === 0 || !/^\d{4}-\d{2}-\d{2}$/.test(scheduleDate)) return;
+    setSchedulingBatch(true);
+    try {
+      const existingItems = await new Promise<ScheduleItem[]>((resolve) => {
+        let unsub: (() => void) | null = null;
+        let done = false;
+        unsub = subscribeDailySchedule(scheduleDate, (_doc, list) => {
+          if (done) return;
+          done = true;
+          window.setTimeout(() => {
+            unsub?.();
+            resolve(list);
+          }, 0);
+        });
+      });
+      const baseSort = nextSortOrder(existingItems);
+      const now = Date.now();
+      const toInsert = pickedTpls.map((tpl, idx) =>
+        templateToScheduledItem(tpl, scheduleDate, baseSort + idx * 10, now + idx)
+      );
+      await batchSaveDayItems(scheduleDate, toInsert);
+      setSelectedTplIds(new Set());
+      flash(`✅ 已將 ${toInsert.length} 筆常用行程依時間排入 ${dayjs(scheduleDate).format('MM/DD')} 工管表`);
+      onBatchScheduled?.(scheduleDate, toInsert.length);
+    } catch {
+      flash('❌ 排入工管表失敗，請檢查網路後再試一次');
+    } finally {
+      setSchedulingBatch(false);
+    }
+  };
 
   // 常用行程：單筆表單新增／編輯（不綁日期、不寫入任何工管表）
   const [editingTpl, setEditingTpl] = useState<{
@@ -708,11 +852,13 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
     <div className="space-y-3 pb-28 md:pb-10">
       {picking && (
         <section
-          aria-label="挑選常用行程帶回表單"
+          aria-label="挑選常用行程"
           className="sticky top-[3.6rem] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 shadow-card"
         >
           <p className="text-sm font-extrabold text-amber-950">
-            挑一筆常用行程按「帶入整筆」，會自動回到剛才的表單（已填的內容都還在）。
+            {singleFormPicking
+              ? '可勾選多筆一次「直接上工管表」，或點單筆「帶入整筆」回到表單修改。'
+              : '勾選要排入的常用行程（可多選），按「直接上工管表」即可依時間一次排好！'}
           </p>
           <button
             type="button"
@@ -720,7 +866,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            返回表單
+            {singleFormPicking ? '返回表單' : '返回工管表'}
           </button>
         </section>
       )}
@@ -1056,14 +1202,14 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
         </section>
       )}
 
-      {/* ⭐ 常用行程（直接整批貼上或單筆表單建立，完全不綁日期、不寫入任何日期的工管表！） */}
+      {/* ⭐ 常用行程（依時間自動排序＋支援多選直接上工管表＋整批貼上建立不綁日期） */}
       {tab === 'items' && (
         <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="space-y-0.5">
-              <h2 className="text-base font-extrabold text-slate-900">⭐ 常用行程（不需綁日期、不會寫入工管表）</h2>
+              <h2 className="text-base font-extrabold text-slate-900">⭐ 常用行程（依時間排序・可多選直接上行程）</h2>
               <p className="text-xs text-slate-600">
-                可直接在下方<strong>整段貼上一次建立多筆</strong>，或點右側「用表單新增單筆」；之後新增每日行程時點「⭐ 選常用行程」就能一鍵帶入。
+                勾選多筆可<strong>一次排入指定日期工管表</strong>；平時建檔不綁日期、不會寫入工管表。
               </p>
             </div>
             <button
@@ -1082,102 +1228,232 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
             </button>
           </div>
 
-          <PasteBox
-            id="fav-paste-saved-items"
-            label="常用行程（不綁日期，可一次貼 10 筆以上）"
-            formatRule="時間/名稱/地點/主持長官/承辦人/與會人員/攜帶物品/備註"
-            required="行程或會議名稱"
-            ruleNote="時間可填「0830-0930」或「待定」，後面沒用到的欄位可直接省略（中間跳過用 // 留空）；也支援直接貼上整段多行 LINE 行程訊息（含 🚗派車明細）！"
-            example={SAVED_ITEM_SIMPLE_EXAMPLE}
-            extraExample={{
-              buttonLabel: '套用含派車多行範例',
-              content: SAVED_ITEM_VEHICLE_EXAMPLE,
-            }}
-            parse={(t) => parseSavedItemsPaste(t, dict)}
-            renderRow={(tpl) => {
-              const k = tpl.item.kind ?? 'task';
-              return (
-                <div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className={`rounded-full px-2 py-0.5 text-xs font-bold ring-1 ${KIND_META[k].badge}`}>
-                      {KIND_META[k].icon}
-                      {KIND_META[k].label}
-                    </span>
-                    <span className="font-mono text-xs font-bold text-slate-600">
-                      {tpl.item.startTime
-                        ? `${tpl.item.startTime}${tpl.item.endTime ? `-${tpl.item.endTime}` : ''}`
-                        : '時間待定'}
-                    </span>
-                    <strong>{tpl.name}</strong>
-                  </div>
-                  <div className="mt-0.5 text-xs text-slate-600">
-                    {[
-                      (tpl.item.locations || []).join(tpl.item.routeMode === 'route' ? ' ➡️ ' : '、'),
-                      tpl.item.host?.rankName ? `主持：${tpl.item.host.rankName}` : '',
-                      tpl.item.convenor?.rankName ? `承辦：${tpl.item.convenor.rankName}` : '',
-                      tpl.item.attendees?.length ? `與會：${tpl.item.attendees.join('、')}` : '',
-                      tpl.item.carryItems?.length ? `物品：${tpl.item.carryItems.join('、')}` : '',
-                      tpl.item.needVehicle ? '🚗含派車' : '',
-                      tpl.item.remark ? `📝${tpl.item.remark}` : '',
-                    ]
-                      .filter(Boolean)
-                      .join('｜')}
-                  </div>
-                </div>
-              );
-            }}
-            onSave={(rows) => resultText(importSavedItems(rows))}
-          />
+          {/* 挑選模式時先把「已存清單＋多選上表」排在最上方，免往下捲 */}
+          {(() => {
+            const pasteSection = (
+              <PasteBox
+                id="fav-paste-saved-items"
+                label="常用行程（不綁日期，可一次貼 10 筆以上）"
+                formatRule="時間/名稱/地點/主持長官/承辦人/與會人員/攜帶物品/備註"
+                required="行程或會議名稱"
+                ruleNote="時間可填「0830-0930」或「待定」，後面沒用到的欄位可直接省略（中間跳過用 // 留空）；也支援直接貼上整段多行 LINE 行程訊息（含 🚗派車明細）！"
+                example={SAVED_ITEM_SIMPLE_EXAMPLE}
+                extraExample={{
+                  buttonLabel: '套用含派車多行範例',
+                  content: SAVED_ITEM_VEHICLE_EXAMPLE,
+                }}
+                parse={(t) => parseSavedItemsPaste(t, dict)}
+                renderRow={(tpl) => {
+                  const k = tpl.item.kind ?? 'task';
+                  return (
+                    <div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`rounded-full px-2 py-0.5 text-xs font-bold ring-1 ${KIND_META[k].badge}`}>
+                          {KIND_META[k].icon}
+                          {KIND_META[k].label}
+                        </span>
+                        <span className="font-mono text-xs font-bold text-slate-600">
+                          {tpl.item.startTime
+                            ? `${tpl.item.startTime}${tpl.item.endTime ? `-${tpl.item.endTime}` : ''}`
+                            : '時間待定'}
+                        </span>
+                        <strong>{tpl.name}</strong>
+                      </div>
+                      <div className="mt-0.5 text-xs text-slate-600">
+                        {[
+                          (tpl.item.locations || []).join(tpl.item.routeMode === 'route' ? ' ➡️ ' : '、'),
+                          tpl.item.host?.rankName ? `主持：${tpl.item.host.rankName}` : '',
+                          tpl.item.convenor?.rankName ? `承辦：${tpl.item.convenor.rankName}` : '',
+                          tpl.item.attendees?.length ? `與會：${tpl.item.attendees.join('、')}` : '',
+                          tpl.item.carryItems?.length ? `物品：${tpl.item.carryItems.join('、')}` : '',
+                          tpl.item.needVehicle ? '🚗含派車' : '',
+                          tpl.item.remark ? `📝${tpl.item.remark}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join('｜')}
+                      </div>
+                    </div>
+                  );
+                }}
+                onSave={(rows) => resultText(importSavedItems(rows))}
+              />
+            );
 
-          <SavedHeader title="已存常用行程（新增行程時點「選常用行程」一鍵帶入）" count={dict.savedItems?.length || 0} />
-          {(dict.savedItems || []).length === 0 ? (
-            <Empty text="還沒有常用行程，點上方「套用範例直接改」或「用表單新增單筆」即可建立" />
-          ) : (
-            <ul className="space-y-1.5">
-              {(dict.savedItems || []).map((t) => {
-                const k = t.item.kind ?? 'task';
-                return (
-                  <ListRow
-                    key={t.id}
-                    label={t.name}
-                    onEdit={() =>
-                      setEditingTpl({
-                        templateId: t.id,
-                        item: templateToEditableItem(t),
-                        modalTitle: `✏️ 編輯常用行程「${t.name}」`,
-                      })
-                    }
-                    onDelete={() => removeSavedItem(t.id)}
-                    {...(picking ? { pickText: '帶入整筆', onPick: () => handlePick({ type: 'template', id: t.id }) } : {})}
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className={`rounded-full px-2 py-0.5 text-xs font-bold ring-1 ${KIND_META[k].badge}`}>
-                        {KIND_META[k].icon}
-                        {KIND_META[k].label}
-                      </span>
-                      <strong>{t.name}</strong>
+            const savedListSection = (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    已存常用行程
+                    <span className="ml-2 text-xs font-bold text-emerald-700">🕘 已依時間排序</span>
+                  </h3>
+                  <span className="text-xs font-bold text-slate-500">共 {sortedSavedItems.length} 筆</span>
+                </div>
+
+                {sortedSavedItems.length === 0 ? (
+                  <Empty text="還沒有常用行程，點上方「套用範例直接改」或「用表單新增單筆」即可建立" />
+                ) : (
+                  <>
+                    {/* 多選直接上行程工具列 */}
+                    <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-white p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-extrabold text-slate-900">
+                          <input
+                            ref={selectAllTplRef}
+                            type="checkbox"
+                            checked={sortedSavedItems.length > 0 && selectedTplIds.size === sortedSavedItems.length}
+                            onChange={toggleSelectAllTpls}
+                            className="h-5 w-5 cursor-pointer accent-emerald-600"
+                          />
+                          <span>
+                            全選常用行程（已勾選 <strong className="text-emerald-700">{selectedTplIds.size}</strong>／
+                            {sortedSavedItems.length} 筆）
+                          </span>
+                        </label>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <label htmlFor="fav-schedule-date" className="text-xs font-extrabold text-slate-700">
+                            排入日期：
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setScheduleDate(todayStr)}
+                            className={`min-h-[38px] rounded-lg px-2.5 text-xs font-bold ${
+                              scheduleDate === todayStr
+                                ? 'bg-slate-900 text-white'
+                                : 'border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            今日
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setScheduleDate(tomorrowStr)}
+                            className={`min-h-[38px] rounded-lg px-2.5 text-xs font-bold ${
+                              scheduleDate === tomorrowStr
+                                ? 'bg-slate-900 text-white'
+                                : 'border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            明日
+                          </button>
+                          <input
+                            id="fav-schedule-date"
+                            type="date"
+                            value={scheduleDate}
+                            onChange={(e) => e.target.value && setScheduleDate(e.target.value)}
+                            className="min-h-[40px] rounded-lg border border-slate-400 bg-white px-2 font-mono text-sm font-bold"
+                          />
+                        </div>
+                      </div>
+
+                      {selectedTplIds.size > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50 p-2.5 ring-1 ring-emerald-300">
+                          <span className="text-sm font-extrabold text-emerald-950">
+                            已選 {selectedTplIds.size} 筆 → 排上 {dayjs(scheduleDate).format('MM/DD(dd)')} 工管表
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedTplIds(new Set())}
+                              className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                            >
+                              取消勾選
+                            </button>
+                            <button
+                              type="button"
+                              disabled={schedulingBatch}
+                              onClick={handleBatchScheduleToDate}
+                              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              {schedulingBatch
+                                ? '上表中…'
+                                : `🚀 將所選 ${selectedTplIds.size} 筆直接上行程`}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div className="mt-0.5 text-xs text-slate-600">
-                      {[
-                        t.item.startTime
+
+                    <ul className="space-y-1.5">
+                      {sortedSavedItems.map((t) => {
+                        const k = t.item.kind ?? 'task';
+                        const timeLabel = t.item.startTime
                           ? `${t.item.startTime}${t.item.endTime ? `-${t.item.endTime}` : ''}`
-                          : '時間待定',
-                        (t.item.locations || []).join(t.item.routeMode === 'route' ? ' ➡️ ' : '、'),
-                        t.item.host?.rankName ? `主持：${t.item.host.rankName}` : '',
-                        t.item.convenor?.rankName ? `承辦：${t.item.convenor.rankName}` : '',
-                        t.item.attendees?.length ? `與會：${t.item.attendees.join('、')}` : '',
-                        t.item.carryItems?.length ? `物品：${t.item.carryItems.join('、')}` : '',
-                        t.item.needVehicle ? '🚗需派車' : '',
-                        t.item.remark ? `📝${t.item.remark}` : '',
-                      ]
-                        .filter(Boolean)
-                        .join('｜')}
-                    </div>
-                  </ListRow>
-                );
-              })}
-            </ul>
-          )}
+                          : '時間待定';
+                        return (
+                          <ListRow
+                            key={t.id}
+                            label={t.name}
+                            checked={selectedTplIds.has(t.id)}
+                            onToggleCheck={() => toggleTplSelect(t.id)}
+                            onEdit={() =>
+                              setEditingTpl({
+                                templateId: t.id,
+                                item: templateToEditableItem(t),
+                                modalTitle: `✏️ 編輯常用行程「${t.name}」`,
+                              })
+                            }
+                            onDelete={() => removeSavedItem(t.id)}
+                            {...(singleFormPicking
+                              ? { pickText: '帶入整筆', onPick: () => handlePick({ type: 'template', id: t.id }) }
+                              : {})}
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`rounded-md px-1.5 py-0.5 font-mono text-xs font-extrabold ${
+                                  t.item.startTime ? 'bg-slate-900 text-white' : 'bg-amber-100 text-amber-900'
+                                }`}
+                              >
+                                {timeLabel}
+                              </span>
+                              <span className={`rounded-full px-2 py-0.5 text-xs font-bold ring-1 ${KIND_META[k].badge}`}>
+                                {KIND_META[k].icon}
+                                {KIND_META[k].label}
+                              </span>
+                              <strong>{t.name}</strong>
+                            </div>
+                            <div className="mt-0.5 text-xs text-slate-600">
+                              {[
+                                (t.item.locations || []).join(t.item.routeMode === 'route' ? ' ➡️ ' : '、'),
+                                t.item.host?.rankName ? `主持：${t.item.host.rankName}` : '',
+                                t.item.convenor?.rankName ? `承辦：${t.item.convenor.rankName}` : '',
+                                t.item.attendees?.length ? `與會：${t.item.attendees.join('、')}` : '',
+                                t.item.carryItems?.length ? `物品：${t.item.carryItems.join('、')}` : '',
+                                t.item.needVehicle ? '🚗需派車' : '',
+                                t.item.remark ? `📝${t.item.remark}` : '',
+                              ]
+                                .filter(Boolean)
+                                .join('｜')}
+                            </div>
+                          </ListRow>
+                        );
+                      })}
+                    </ul>
+                  </>
+                )}
+              </div>
+            );
+
+            if (picking && sortedSavedItems.length > 0) {
+              return (
+                <>
+                  {savedListSection}
+                  <details className="rounded-xl border border-slate-200 bg-white p-3">
+                    <summary className="min-h-[40px] cursor-pointer text-sm font-extrabold text-slate-800">
+                      📋 需要再貼上新增更多常用行程？點此展開
+                    </summary>
+                    <div className="mt-3">{pasteSection}</div>
+                  </details>
+                </>
+              );
+            }
+            return (
+              <>
+                {pasteSection}
+                {savedListSection}
+              </>
+            );
+          })()}
         </section>
       )}
 

@@ -44,6 +44,10 @@ interface UnifiedCardProps {
   onSaveFavorite?: (item: ScheduleItem) => void;
   /** 拖曳把手（放在最左側，折疊時同樣顯示，與右側展開鈕分開避免誤觸） */
   handle?: React.ReactNode;
+  /** 多選刪除模式：開啟時左側改為勾選框，點選即可勾選／取消 */
+  selectMode?: boolean;
+  selected?: boolean;
+  onToggleSelect?: () => void;
   /** 目前所屬時段與點選移動回呼（手機不必一直拖也能直接移到時段／調整先後） */
   currentSection?: DaySection;
   onMoveToSection?: (sec: DaySection) => void;
@@ -78,7 +82,7 @@ const Row: React.FC<{ label: string; icon: string; children: React.ReactNode; mu
 
 /**
  * 統一格式行程卡：
- * - 預設折疊詳情，只顯示左側拖曳把手、時間與標題、右側「展開」按鈕（把手與展開鈕分開在左右兩端避免誤觸）
+ * - 預設折疊詳情，只顯示左側拖曳把手（或多選刪除勾選框）、時間與標題、右側「展開」按鈕
  * - 點「展開」顯示完整詳情、點選「移到時段」與動作列；列印時自動展開完整內容
  */
 export const UnifiedCard: React.FC<UnifiedCardProps> = ({
@@ -91,6 +95,9 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   onDelete,
   onSaveFavorite,
   handle,
+  selectMode = false,
+  selected = false,
+  onToggleSelect,
   currentSection,
   onMoveToSection,
   onStepOrder,
@@ -112,8 +119,6 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   const showTbd = pendingTime ? pendingTime.isTBD : item.isTBD;
   const meta = KIND_META[u.kind];
   const [copied, setCopied] = useState(false);
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const locText = formatLocationsSmart(u.locations, item.routeMode === 'route' ? ' ➡️ ' : '、');
 
   const compactTimeText =
@@ -136,25 +141,48 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   return (
     <article
       aria-label={`${compactTimeText} ${item.title}`}
-      className={`overflow-hidden rounded-2xl border bg-white shadow-card print:break-inside-avoid print:shadow-none ${
-        pendingTime
-          ? 'border-amber-400'
-          : u.kind === 'meeting'
-            ? 'border-indigo-200'
-            : 'border-slate-200'
+      className={`overflow-hidden rounded-2xl border bg-white shadow-card transition print:break-inside-avoid print:shadow-none ${
+        selectMode && selected
+          ? 'border-red-400 ring-2 ring-red-200'
+          : pendingTime
+            ? 'border-amber-400'
+            : u.kind === 'meeting'
+              ? 'border-indigo-200'
+              : 'border-slate-200'
       }`}
     >
-      {/* 精簡標頭列：左拖曳把手｜中時間與標題｜右展開按鈕（預設折疊只看這列） */}
+      {/* 精簡標頭列：左拖曳把手（或多選勾選框）｜中時間與標題｜右展開按鈕 */}
       <div
         className={`flex items-center gap-2 px-2.5 py-2.5 sm:gap-3 sm:px-3.5 ${
-          u.kind === 'meeting' ? 'bg-indigo-50/60' : 'bg-slate-50/70'
+          selectMode && selected
+            ? 'bg-red-50/70'
+            : u.kind === 'meeting'
+              ? 'bg-indigo-50/60'
+              : 'bg-slate-50/70'
         }`}
       >
-        {/* 最左側：拖曳把手（折疊時清楚可見） */}
-        {handle && <div className="shrink-0">{handle}</div>}
+        {/* 最左側：多選模式顯示 44x44 勾選框，一般模式顯示拖曳把手 */}
+        {selectMode ? (
+          <label
+            className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-white ring-1 ring-slate-300 hover:bg-red-50 print:hidden"
+          >
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={() => onToggleSelect?.()}
+              aria-label={`勾選刪除「${item.title || '未填名稱'}」`}
+              className="h-5 w-5 cursor-pointer accent-red-600"
+            />
+          </label>
+        ) : (
+          handle && <div className="shrink-0">{handle}</div>
+        )}
 
-        {/* 中央：時間與標題 */}
-        <div className="min-w-0 flex-1">
+        {/* 中央：時間與標題（多選模式下點標題區也可快速勾選） */}
+        <div
+          onClick={selectMode ? () => onToggleSelect?.() : undefined}
+          className={`min-w-0 flex-1 ${selectMode ? 'cursor-pointer select-none' : ''}`}
+        >
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-mono text-xs font-bold text-slate-400">#{index}</span>
             <span
@@ -179,7 +207,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           </h3>
         </div>
 
-        {/* 最右側：獨立展開／收合按鈕（與最左側拖曳把手拉開距離，避免誤觸） */}
+        {/* 最右側：獨立展開／收合按鈕 */}
         <button
           type="button"
           onClick={toggleExpand}
@@ -399,47 +427,17 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
               存常用
             </button>
           )}
-          {onDelete &&
-            (confirmingDelete ? (
-              <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-red-300 bg-red-50 p-1">
-                <button
-                  type="button"
-                  disabled={deleting}
-                  onClick={async () => {
-                    setDeleting(true);
-                    try {
-                      await onDelete(item);
-                    } finally {
-                      setDeleting(false);
-                      setConfirmingDelete(false);
-                    }
-                  }}
-                  aria-label={`確認刪除「${item.title}」`}
-                  className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-red-600 px-3 text-sm font-extrabold text-white hover:bg-red-700 disabled:opacity-50"
-                >
-                  <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  {deleting ? '刪除中…' : '確認刪除'}
-                </button>
-                <button
-                  type="button"
-                  disabled={deleting}
-                  onClick={() => setConfirmingDelete(false)}
-                  className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-bold text-slate-700 hover:bg-slate-100"
-                >
-                  取消
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmingDelete(true)}
-                aria-label={`刪除「${item.title}」`}
-                className="inline-flex min-h-[44px] items-center gap-1 rounded-xl px-3 text-sm font-bold text-red-700 hover:bg-red-50"
-              >
-                <Trash2 className="h-4 w-4" aria-hidden="true" />
-                刪除
-              </button>
-            ))}
+          {onDelete && (
+            <button
+              type="button"
+              onClick={() => void onDelete(item)}
+              aria-label={`刪除「${item.title}」`}
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl px-3 text-sm font-bold text-red-700 hover:bg-red-50"
+            >
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+              刪除
+            </button>
+          )}
         </div>
       </div>
     </article>

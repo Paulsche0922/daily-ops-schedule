@@ -976,7 +976,9 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             <p className="text-sm font-bold text-amber-950">
               要用存好的行程嗎？
               {(dict.savedItems || []).length > 0 && (
-                <span className="ml-1 text-xs font-semibold text-amber-800">（已存 {(dict.savedItems || []).length} 筆）</span>
+                <span className="ml-1 text-xs font-semibold text-amber-800">
+                  （已存 {(dict.savedItems || []).length} 筆・依時間排序／可多選直上）
+                </span>
               )}
             </p>
             <button

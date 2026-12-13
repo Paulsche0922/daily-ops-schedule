@@ -4,11 +4,11 @@ import { BottomNav, type ActiveTab } from './components/BottomNav';
 import { AddPage } from './pages/AddPage';
 import { BoardPage } from './pages/BoardPage';
 import { FavoritesPage } from './pages/FavoritesPage';
-import type { FavReturn } from './utils/favBridge';
+import { clearStashedDrafts, type FavReturn } from './utils/favBridge';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('board');
-  /** 從表單按「＋常用」進入常用儲存時，記住要帶回哪個表單 */
+  /** 從表單或工管表進入常用儲存時，記住要返回的位置 */
   const [favReturn, setFavReturn] = useState<FavReturn | null>(null);
 
   const openFavorites = (where: FavReturn) => {
@@ -61,7 +61,19 @@ export function App() {
           />
         )}
         {activeTab === 'favorites' && (
-          <FavoritesPage pickFor={favReturn} onPicked={backFromFavorites} onBack={backFromFavorites} />
+          <FavoritesPage
+            pickFor={favReturn}
+            defaultTargetDate={boardDate}
+            onPicked={backFromFavorites}
+            onBack={backFromFavorites}
+            onBatchScheduled={(targetDate) => {
+              clearStashedDrafts();
+              setBoardDate(targetDate);
+              setFavReturn(null);
+              setActiveTab('board');
+              window.scrollTo({ top: 0 });
+            }}
+          />
         )}
       </main>
     </div>
