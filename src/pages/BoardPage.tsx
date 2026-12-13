@@ -16,6 +16,7 @@ import {
   Share2,
   Undo2,
 } from 'lucide-react';
+import { ModalDialog } from '../components/ModalDialog';
 import { PasteImportModal } from '../components/PasteImportModal';
 import { ReorderList, type ReorderToken } from '../components/ReorderList';
 import { RosterPanel } from '../components/RosterPanel';
@@ -88,6 +89,12 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const [pasteOpen, setPasteOpen] = useState(false);
   const [savingOrder, setSavingOrder] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
 
   const toggleExpand = useCallback((id: string) => {
     setExpandedIds((prev) => {
@@ -107,13 +114,25 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     }
   }, []);
 
-  // 換日期時，若有未存檔的拖曳調整先確認
-  const onChangeDate = (d: string) => {
-    if (d === selectedDate) return;
-    if (pending && !window.confirm('拖曳調整的順序還沒存檔，要放棄並切換日期嗎？')) return;
+  const applyDateChange = (d: string) => {
     setPending(null);
     setExpandedIds(new Set());
     rawChangeDate(d);
+  };
+
+  // 換日期時，若有未存檔的拖曳調整先以網頁內對話框確認（不使用會被 LINE／WebView 阻擋的 window.confirm）
+  const onChangeDate = (d: string) => {
+    if (d === selectedDate) return;
+    if (pending) {
+      setConfirmDialog({
+        title: '尚未存檔的順序調整',
+        message: '拖曳調整的順序還沒存檔，確定要放棄並切換日期嗎？',
+        confirmLabel: '放棄並切換日期',
+        onConfirm: () => applyDateChange(d),
+      });
+      return;
+    }
+    applyDateChange(d);
   };
 
 
@@ -383,7 +402,6 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   };
 
   const handleDelete = async (it: ScheduleItem) => {
-    if (!window.confirm(`確定刪除「${it.title}」？`)) return;
     await deleteScheduleItem(it.date, it.id);
     flash(`🗑 已刪除「${it.title}」`);
   };
@@ -424,9 +442,15 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
       flash('前一天沒有可複製的新行程');
       return;
     }
-    if (!window.confirm(`要把前一天（${dayjs(prev).format('MM/DD')}）的 ${toAdd.length} 項行程複製到本日嗎？`)) return;
-    await batchSaveDayItems(selectedDate, toAdd);
-    flash(`📥 已複製 ${toAdd.length} 項行程`);
+    setConfirmDialog({
+      title: '複製前一天行程',
+      message: `確定要把前一天（${dayjs(prev).format('MM/DD')}）的 ${toAdd.length} 項行程複製到本日嗎？`,
+      confirmLabel: `確認複製 ${toAdd.length} 項`,
+      onConfirm: async () => {
+        await batchSaveDayItems(selectedDate, toAdd);
+        flash(`📥 已複製 ${toAdd.length} 項行程`);
+      },
+    });
   };
 
   const filterBtns: { id: KindFilter; label: string }[] = [
@@ -897,6 +921,37 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
           );
         }}
       />
+
+      <ModalDialog
+        open={Boolean(confirmDialog)}
+        onClose={() => setConfirmDialog(null)}
+        title={confirmDialog?.title || '請確認'}
+        maxWidthClass="w-full max-w-md"
+        footer={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmDialog(null)}
+              className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const action = confirmDialog?.onConfirm;
+                setConfirmDialog(null);
+                if (action) await action();
+              }}
+              className="min-h-[44px] rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white hover:bg-emerald-700"
+            >
+              {confirmDialog?.confirmLabel || '確認'}
+            </button>
+          </div>
+        }
+      >
+        <p className="text-sm font-semibold leading-relaxed text-slate-800">{confirmDialog?.message}</p>
+      </ModalDialog>
 
       {/* 列印專用頁尾 */}
       <div className="hidden print:block print:pt-2 print:text-xs print:text-slate-600">

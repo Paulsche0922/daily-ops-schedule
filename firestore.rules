@@ -82,6 +82,19 @@ rules_version = '2';
 //     - createdAt: number | timestamp
 //     - updatedAt: number | timestamp (optional)
 //
+// Collection 5: dictTransfers/{code}
+//   Document ID: code (exact 6-digit numeric string matching ^[0-9]{6}$)
+//   Access Note: Single-document lookup (`get`), `create`, `update`, and `delete`
+//                are allowed for valid 6-digit codes; collection listing/querying
+//                (`list`) is explicitly denied (`if false`) to prevent enumeration.
+//   Fields (DictTransferDoc):
+//     - code: string (required, matches document ID ^[0-9]{6}$)
+//     - payload: string (required, 1..200000 chars)
+//     - totalCount: number | null (optional, 0..10000)
+//     - summaryText: string | null (optional, <= 300 chars)
+//     - createdAt: number | timestamp (required, >= 0 if number)
+//     - expiresAt: number | timestamp (required, >= 0 if number)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -118,6 +131,12 @@ service cloud.firestore {
       return dateStr is string &&
         dateStr.size() == 10 &&
         dateStr.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidTransferCode(code) {
+      return code is string &&
+        code.size() == 6 &&
+        code.matches('^[0-9]{6}$');
     }
 
     function isValidOptionalString(data, field, maxLen) {
@@ -257,6 +276,24 @@ service cloud.firestore {
         isValidOptionalTimeValue(data, 'updatedAt');
     }
 
+    function isValidDictTransferDoc(data, code) {
+      return isValidTransferCode(code) &&
+        data is map &&
+        data.keys().size() >= 4 &&
+        data.keys().size() <= 6 &&
+        data.keys().hasAll(['code', 'payload', 'createdAt', 'expiresAt']) &&
+        data.keys().hasOnly(['code', 'payload', 'totalCount', 'summaryText', 'createdAt', 'expiresAt']) &&
+        data.code is string &&
+        data.code == code &&
+        data.payload is string &&
+        data.payload.size() >= 1 &&
+        data.payload.size() <= 200000 &&
+        (!('totalCount' in data) || data.totalCount == null || (isNumberValue(data.totalCount) && data.totalCount >= 0 && data.totalCount <= 10000)) &&
+        isValidOptionalString(data, 'summaryText', 300) &&
+        ((isNumberValue(data.createdAt) && data.createdAt >= 0) || (data.createdAt is timestamp)) &&
+        ((isNumberValue(data.expiresAt) && data.expiresAt >= 0) || (data.expiresAt is timestamp));
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -296,6 +333,15 @@ service cloud.firestore {
       allow create: if isValidTemplateDoc(request.resource.data, tempId);
       allow update: if isValidTemplateDoc(request.resource.data, tempId);
       allow delete: if isValidId(tempId, 128);
+    }
+
+    // 5. Ephemeral 6-Digit Personal Dictionary Transfers: /dictTransfers/{code}
+    match /dictTransfers/{code} {
+      allow get: if isValidTransferCode(code);
+      allow list: if false;
+      allow create: if isValidDictTransferDoc(request.resource.data, code);
+      allow update: if isValidDictTransferDoc(request.resource.data, code);
+      allow delete: if isValidTransferCode(code);
     }
 
     // Default Deny Fallback: block all other unknown root collections and subcollections

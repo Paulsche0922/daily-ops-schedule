@@ -9,16 +9,26 @@ import {
   Download,
   FileEdit,
   FolderOpen,
+  KeyRound,
+  Pencil,
   Phone,
+  Plus,
   RefreshCw,
   Share2,
   Smartphone,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { buildSavedTemplate, UnifiedEditorModal } from '../components/UnifiedEditor';
 import {
-  exportDictionaryBackupCode,
+  claimTransferShortCode,
+  createTransferShortCode,
+  isSixDigitCode,
+  revokeTransferShortCode,
+} from '../services/dictTransferService';
+import {
   exportDictionaryBackupJson,
+  exportDictionaryCompressedCode,
   findLegacyDefaults,
   formatDictionarySummary,
   getAreas,
@@ -30,11 +40,12 @@ import {
   importGroups,
   importPeople,
   importPlaces,
+  importSavedItems,
   importVehicles,
   isVehicleComplete,
   looksLikeBackupCode,
   movePersonToGroup,
-  parseDictionaryBackupCode,
+  parseDictionaryBackupCodeAsync,
   removeArea,
   removeCarry,
   removeGroupFromDict,
@@ -43,11 +54,13 @@ import {
   removeSavedItem,
   removeSpot,
   removeVehicleFromDict,
-  restorePersonalDictionary,
+  restorePersonalDictionaryAsync,
   subscribePersonalDictionary,
   summarizeDictionary,
+  upsertSavedItem,
+  type BackupParseResult,
 } from '../services/personalDictService';
-import type { PersonalDictionary } from '../types/schedule';
+import type { PersonalDictionary, SavedItemTemplate, ScheduleItem } from '../types/schedule';
 import { copyText, downloadText, shareText } from '../utils/clipboard';
 import {
   looksLikeGroupEntry,
@@ -59,7 +72,8 @@ import {
   type PasteResult,
 } from '../utils/dictPaste';
 import { setPendingPick, type FavPick, type FavReturn } from '../utils/favBridge';
-import { KIND_META } from '../utils/unified';
+import { parseSavedItemsPaste } from '../utils/savedItemPaste';
+import { createBlankUnifiedItem, KIND_META } from '../utils/unified';
 
 type Tab = 'people' | 'vehicles' | 'locations' | 'carry' | 'items';
 
@@ -69,7 +83,7 @@ const delBtnCls =
 /**
  * 📋 貼上新增：先給清楚的固定格式與範例，使用者可以一鍵帶入／複製範例改成自己的內容再存入。
  * 全站不用「空格」猜欄位，統一用明確符號（/ 或 *），一眼就懂、不容易誤判。
- * 若使用者誤把「換手機備份碼（OPS-DICT-V1:...）」貼進此框，自動偵測並提供一鍵還原。
+ * 若使用者誤把「換手機備份碼（OPS-DICT-V1/V2:...）」貼進此框，自動偵測並提供一鍵還原。
  */
 function PasteBox<T>({
   id,
@@ -78,6 +92,7 @@ function PasteBox<T>({
   required,
   ruleNote,
   example,
+  extraExample,
   parse,
   renderRow,
   onSave,
@@ -88,6 +103,7 @@ function PasteBox<T>({
   required: string;
   ruleNote: string;
   example: string;
+  extraExample?: { buttonLabel: string; content: string };
   parse: (text: string) => PasteResult<T>;
   renderRow: (row: T) => React.ReactNode;
   onSave: (rows: T[]) => string;
@@ -95,10 +111,22 @@ function PasteBox<T>({
   const [text, setText] = useState('');
   const [msg, setMsg] = useState('');
   const isBackupPaste = useMemo(() => looksLikeBackupCode(text), [text]);
-  const backupPreview = useMemo(
-    () => (isBackupPaste ? parseDictionaryBackupCode(text) : null),
-    [isBackupPaste, text]
-  );
+  const [backupPreview, setBackupPreview] = useState<BackupParseResult | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isBackupPaste) {
+      setBackupPreview(null);
+      return;
+    }
+    void parseDictionaryBackupCodeAsync(text).then((res) => {
+      if (!cancelled) setBackupPreview(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isBackupPaste, text]);
+
   const result = text.trim() && !isBackupPaste ? parse(text) : { ok: [] as T[], bad: [] };
 
   const pasteFromClipboard = async () => {
@@ -123,7 +151,7 @@ function PasteBox<T>({
         <div id={`${id}-hint`} className="space-y-2 rounded-xl bg-sky-50 p-3 ring-1 ring-sky-200">
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <span className="rounded-md bg-sky-700 px-2 py-0.5 text-xs font-extrabold text-white">固定格式</span>
-            <span className="font-mono text-base font-extrabold text-sky-950">{formatRule}</span>
+            <span className="font-mono text-sm font-extrabold text-sky-950 sm:text-base">{formatRule}</span>
           </div>
           <p className="text-xs leading-relaxed text-slate-700">
             <strong className="text-red-700">必填：{required}</strong>。{ruleNote}
@@ -145,6 +173,20 @@ function PasteBox<T>({
               <FileEdit className="h-4 w-4" aria-hidden="true" />
               套用範例直接改
             </button>
+            {extraExample && (
+              <button
+                type="button"
+                onClick={() => {
+                  setText(extraExample.content);
+                  setMsg('已帶入含派車多行範例，修改後按下方「存入常用」');
+                  document.getElementById(id)?.focus();
+                }}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-sky-400 bg-sky-100 px-3.5 text-sm font-extrabold text-sky-950 hover:bg-sky-200"
+              >
+                <FileEdit className="h-4 w-4" aria-hidden="true" />
+                {extraExample.buttonLabel}
+              </button>
+            )}
             <button
               type="button"
               onClick={async () => {
@@ -212,8 +254,8 @@ function PasteBox<T>({
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  const res = restorePersonalDictionary(text, 'merge');
+                onClick={async () => {
+                  const res = await restorePersonalDictionaryAsync(text, 'merge');
                   if (res.ok) {
                     setText('');
                     setMsg(`✅ 已成功還原常用資料！目前本機${formatDictionarySummary(res.after)}`);
@@ -281,17 +323,31 @@ function PasteBox<T>({
 const ListRow: React.FC<{
   children: React.ReactNode;
   onDelete: () => void;
+  onEdit?: () => void;
   label: string;
   pickText?: string;
   onPick?: () => void;
-}> = ({ children, onDelete, label, pickText, onPick }) => (
+}> = ({ children, onDelete, onEdit, label, pickText, onPick }) => (
   <li className="rounded-xl border border-slate-200 bg-white px-3 py-2">
     <div className="flex items-center justify-between gap-2">
       <div className="min-w-0 flex-1 break-words text-sm">{children}</div>
-      <button type="button" onClick={onDelete} aria-label={`刪除 ${label}`} className={delBtnCls}>
-        <Trash2 className="h-4 w-4" aria-hidden="true" />
-        刪除
-      </button>
+      <div className="flex shrink-0 items-center gap-1">
+        {onEdit && (
+          <button
+            type="button"
+            onClick={onEdit}
+            aria-label={`編輯 ${label}`}
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2.5 text-sm font-bold text-slate-700 hover:bg-slate-100"
+          >
+            <Pencil className="h-4 w-4" aria-hidden="true" />
+            編輯
+          </button>
+        )}
+        <button type="button" onClick={onDelete} aria-label={`刪除 ${label}`} className={delBtnCls}>
+          <Trash2 className="h-4 w-4" aria-hidden="true" />
+          刪除
+        </button>
+      </div>
     </div>
     {pickText && onPick && (
       <div className="mt-1.5">
@@ -320,6 +376,44 @@ const Empty: React.FC<{ text: string }> = ({ text }) => (
   <p className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-center text-sm text-slate-500">{text}</p>
 );
 
+const SAVED_ITEM_SIMPLE_EXAMPLE = [
+  '0830-0930/晨間工作會報/甲營區－會議室/少校張大明/中尉王小明/各單位主管/筆記本*1本',
+  '1330-1630/物資運送/甲營區－中山室 ➡️ 某某市火車站//上士李大華/下士陳小強/摺疊桌*2張/注意行車安全',
+  '待定/環境整理/甲營區－集合場///各單位公差*2',
+].join('\n');
+
+const SAVED_ITEM_VEHICLE_EXAMPLE = [
+  '📌0830-0930 週工作協調會📍甲營區－會議室',
+  '🎖主持長官：少校張大明',
+  '👤承辦人：甲單位 中尉王小明',
+  '👥與會人員：各單位主管',
+  '🎒攜帶物品：筆記本*1本',
+  '',
+  '📋1310-1710 運送物資📍某某市火車站',
+  '👤承辦人：乙單位 上士李大華',
+  '🚗派車：中戰1',
+  '　▫️🚗AB-1234（中戰）｜甲單位｜車長：上士李大華｜駕駛：下士陳小強',
+  '　　🚩集合點：甲營區－中山室 ➡️ 某某市火車站',
+  '📝請提前10分鐘集結',
+].join('\n');
+
+function templateToEditableItem(tpl: SavedItemTemplate): ScheduleItem {
+  const base = createBlankUnifiedItem('2000-01-01', tpl.item.kind ?? 'task');
+  return {
+    ...base,
+    ...tpl.item,
+    id: tpl.id,
+    title: tpl.item.title || tpl.name,
+    isTBD: !tpl.item.startTime,
+    locations: tpl.item.locations || [],
+    attendees: tpl.item.attendees || [],
+    carryItems: tpl.item.carryItems || [],
+    vehicleGroups: tpl.item.vehicleGroups || [],
+    needVehicle: Boolean(tpl.item.needVehicle || (tpl.item.vehicleGroups && tpl.item.vehicleGroups.length > 0)),
+    remark: tpl.item.remark || '',
+  };
+}
+
 interface FavoritesPageProps {
   /** 從新增表單按「⭐ 選常用行程」進來：可挑一筆常用行程帶回表單 */
   pickFor?: FavReturn | null;
@@ -336,22 +430,62 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
     onPicked?.();
   };
   const [msg, setMsg] = useState('');
-  const [importCode, setImportCode] = useState('');
   const [legacyConfirm, setLegacyConfirm] = useState(false);
 
-  // 換手機備份／還原區塊專屬狀態（訊息直接顯示在備份區內，不會滾出畫面看不到）
+  // 常用行程：單筆表單新增／編輯（不綁日期、不寫入任何工管表）
+  const [editingTpl, setEditingTpl] = useState<{
+    templateId: string | null;
+    item: ScheduleItem;
+    modalTitle: string;
+  } | null>(null);
+
+  // 換手機／跨裝置移轉狀態
   const [backupOpen, setBackupOpen] = useState(false);
+  const [generatingShort, setGeneratingShort] = useState(false);
+  const [activeShortCode, setActiveShortCode] = useState<{
+    code: string;
+    formattedCode: string;
+    summaryText: string;
+  } | null>(null);
+  const [copiedShort, setCopiedShort] = useState(false);
+  const [claimCodeInput, setClaimCodeInput] = useState('');
+  const [claimingShort, setClaimingShort] = useState(false);
+  const [confirmOverwriteShort, setConfirmOverwriteShort] = useState(false);
+
+  // 離線短備份碼／備份檔狀態
+  const [compressedCode, setCompressedCode] = useState('');
   const [showExportBox, setShowExportBox] = useState(false);
   const [copiedBackup, setCopiedBackup] = useState(false);
+  const [importCode, setImportCode] = useState('');
+  const [importPreview, setImportPreview] = useState<BackupParseResult | null>(null);
+  const [confirmOverwriteText, setConfirmOverwriteText] = useState(false);
+
   const [backupFeedback, setBackupFeedback] = useState<{
     tone: 'success' | 'warn' | 'error';
     text: string;
   } | null>(null);
+
   const backupPanelRef = useRef<HTMLDetailsElement>(null);
   const exportCodeRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => subscribePersonalDictionary(() => setDict(getPersonalDictionary())), []);
+
+  // 非同步即時預覽貼上的 V2 / V1 / JSON 備份碼
+  useEffect(() => {
+    let cancelled = false;
+    const raw = importCode.trim();
+    if (!raw || isSixDigitCode(raw)) {
+      setImportPreview(null);
+      return;
+    }
+    void parseDictionaryBackupCodeAsync(raw).then((res) => {
+      if (!cancelled) setImportPreview(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [importCode]);
 
   const flash = (m: string) => {
     setMsg(m);
@@ -363,13 +497,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
   const units = getUnitOptions(dict);
   const groups = dict.groups || [];
   const spotCount = dict.locations.filter((l) => l.includes('－')).length;
-
   const localSummary = useMemo(() => summarizeDictionary(dict), [dict]);
-  const currentBackupCode = useMemo(() => exportDictionaryBackupCode(dict), [dict]);
-  const importPreview = useMemo(
-    () => (importCode.trim() ? parseDictionaryBackupCode(importCode) : null),
-    [importCode]
-  );
 
   const tabs: { id: Tab; label: string; count: number }[] = [
     { id: 'people', label: '👤 人員', count: dict.people.length + groups.length },
@@ -389,31 +517,91 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
     }, 60);
   };
 
-  const handleCopyBackupCode = async () => {
+  // ── 方式 A：6 碼雲端移轉短碼 ──
+  const handleGenerateShortCode = async () => {
+    setGeneratingShort(true);
+    setBackupFeedback(null);
+    try {
+      const res = await createTransferShortCode(dict);
+      if (!res.ok) {
+        setBackupFeedback({ tone: 'warn', text: `⚠️ ${res.error}` });
+        return;
+      }
+      setActiveShortCode({
+        code: res.code,
+        formattedCode: res.formattedCode,
+        summaryText: res.summaryText,
+      });
+      const copied = await copyText(res.code);
+      if (copied) {
+        setCopiedShort(true);
+        window.setTimeout(() => setCopiedShort(false), 2500);
+      }
+      setBackupFeedback({
+        tone: 'success',
+        text: `⚡ 已產生 6 碼移轉碼「${res.formattedCode}」${copied ? '（已自動複製）' : ''}！到新手機輸入這 6 碼即可一次載入（${res.summaryText}），領取後雲端暫存會自動銷毀。`,
+      });
+    } finally {
+      setGeneratingShort(false);
+    }
+  };
+
+  const handleRevokeShortCode = async () => {
+    if (!activeShortCode) return;
+    const old = activeShortCode.formattedCode;
+    await revokeTransferShortCode(activeShortCode.code);
+    setActiveShortCode(null);
+    setBackupFeedback({
+      tone: 'success',
+      text: `🗑 已立即作廢並刪除移轉碼「${old}」的雲端暫存。`,
+    });
+  };
+
+  const handleClaimShortCode = async (mode: 'merge' | 'overwrite') => {
+    setClaimingShort(true);
+    setConfirmOverwriteShort(false);
+    setBackupFeedback(null);
+    try {
+      const res = await claimTransferShortCode(claimCodeInput, mode);
+      if (!res.ok) {
+        setBackupFeedback({ tone: 'error', text: `❌ ${res.error}` });
+        return;
+      }
+      setClaimCodeInput('');
+      const actionLabel = mode === 'overwrite' ? '完整覆蓋還原' : '合併還原';
+      const shredNote = res.deletedFromCloud ? '（雲端暫存已自動銷毀）' : '';
+      const doneText = `✅ ${actionLabel}成功！已領取（${formatDictionarySummary(res.imported)}），目前本機${formatDictionarySummary(res.after)}${shredNote}。`;
+      setBackupFeedback({ tone: 'success', text: doneText });
+      flash(`✅ 已領取還原常用資料（${formatDictionarySummary(res.after)}）`);
+    } finally {
+      setClaimingShort(false);
+    }
+  };
+
+  // ── 方式 B：離線高壓縮短備份碼（OPS-DICT-V2:）與 JSON 備份檔 ──
+  const handleCopyCompressedBackup = async () => {
     if (localSummary.total === 0) {
       setBackupFeedback({
         tone: 'warn',
-        text: '⚠️ 目前這個瀏覽器裡沒有任何常用資料（0 筆），請先在原本建立常用的手機與瀏覽器開啟再複製備份碼。',
+        text: '⚠️ 目前這個瀏覽器裡沒有任何常用資料（0 筆），請先建立常用資料後再備份。',
       });
       return;
     }
-    const ok = await copyText(currentBackupCode);
+    const code = await exportDictionaryCompressedCode(dict);
+    setCompressedCode(code);
+    const ok = await copyText(code);
     setShowExportBox(true);
     if (ok) {
       setCopiedBackup(true);
       window.setTimeout(() => setCopiedBackup(false), 2500);
-      const longWarn =
-        currentBackupCode.length > 4200
-          ? '（備份碼較長，若用 LINE 傳送建議改按「下載備份檔」避免被截斷）'
-          : '';
       setBackupFeedback({
         tone: 'success',
-        text: `✅ 已複製備份碼（${formatDictionarySummary(localSummary)}）！請貼到 LINE／郵件傳給新手機，到新手機貼上並按「立即還原」。${longWarn}`,
+        text: `✅ 已複製壓縮短備份碼（僅 ${code.length} 字，含${formatDictionarySummary(localSummary)}）！`,
       });
     } else {
       setBackupFeedback({
         tone: 'warn',
-        text: '⚠️ 此瀏覽器限制自動複製，已展開下方備份碼文字框，請長按全選複製，或改按「下載備份檔」。',
+        text: '⚠️ 此瀏覽器限制自動複製，已展開下方壓縮備份碼文字框，請全選複製。',
       });
       window.setTimeout(() => {
         exportCodeRef.current?.focus();
@@ -422,7 +610,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
     }
   };
 
-  const handleShareBackupCode = async () => {
+  const handleShareCompressedBackup = async () => {
     if (localSummary.total === 0) {
       setBackupFeedback({
         tone: 'warn',
@@ -430,17 +618,19 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
       });
       return;
     }
-    const r = await shareText('每日工管表－常用儲存備份碼', currentBackupCode);
+    const code = await exportDictionaryCompressedCode(dict);
+    setCompressedCode(code);
+    const r = await shareText('每日工管表－常用儲存短備份碼', code);
     if (r === 'shared') {
       setBackupFeedback({
         tone: 'success',
-        text: `✅ 已開啟系統分享（${formatDictionarySummary(localSummary)}），傳到新手機後貼入下方還原框並按「立即還原」。`,
+        text: `✅ 已開啟系統分享（${formatDictionarySummary(localSummary)}）。`,
       });
     } else if (r === 'copied') {
       setShowExportBox(true);
       setBackupFeedback({
         tone: 'success',
-        text: `✅ 此裝置不支援直接分享，已改為複製備份碼（${formatDictionarySummary(localSummary)}）！`,
+        text: `✅ 此裝置不支援直接分享，已改為複製壓縮短備份碼（${formatDictionarySummary(localSummary)}）！`,
       });
     }
   };
@@ -457,12 +647,28 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
     downloadText(filename, exportDictionaryBackupJson(dict), 'application/json;charset=utf-8');
     setBackupFeedback({
       tone: 'success',
-      text: `💾 已下載備份檔「${filename}」（${formatDictionarySummary(localSummary)}），傳到新手機後按「選擇備份檔還原」即可。`,
+      text: `💾 已下載備份檔「${filename}」（${formatDictionarySummary(localSummary)}），傳到新手機後按「選擇備份檔還原」即可直接匯入（不用開檔全選複製）。`,
     });
   };
 
-  const executeRestore = (raw: string, mode: 'merge' | 'overwrite') => {
-    const res = restorePersonalDictionary(raw, mode);
+  const executeTextRestore = async (raw: string, mode: 'merge' | 'overwrite') => {
+    setConfirmOverwriteText(false);
+    // 若使用者把 6 碼數字貼進備份碼框，也貼心自動走 6 碼領取流程
+    if (isSixDigitCode(raw)) {
+      const claimRes = await claimTransferShortCode(raw, mode);
+      if (!claimRes.ok) {
+        setBackupFeedback({ tone: 'error', text: `❌ ${claimRes.error}` });
+        return;
+      }
+      setImportCode('');
+      setBackupFeedback({
+        tone: 'success',
+        text: `✅ 已透過 6 碼移轉碼還原！目前本機${formatDictionarySummary(claimRes.after)}。`,
+      });
+      return;
+    }
+
+    const res = await restorePersonalDictionaryAsync(raw, mode);
     if (!res.ok) {
       setBackupFeedback({ tone: 'error', text: `❌ ${res.error}` });
       return;
@@ -470,7 +676,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
     if (res.imported.total === 0) {
       setBackupFeedback({
         tone: 'warn',
-        text: '⚠️ 這組備份碼裡面是空的（0 筆資料）！請回到原本有資料的手機與同一個瀏覽器（例如原本用 Safari 就開 Safari）重新複製備份碼。',
+        text: '⚠️ 這組備份碼裡面是空的（0 筆資料）！請回原本有資料的裝置重新產生。',
       });
       return;
     }
@@ -487,12 +693,12 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
     if (!file) return;
     try {
       const content = await file.text();
-      const preview = parseDictionaryBackupCode(content);
+      const preview = await parseDictionaryBackupCodeAsync(content);
       if (!preview.ok) {
         setBackupFeedback({ tone: 'error', text: `❌ 備份檔讀取失敗：${preview.error}` });
         return;
       }
-      executeRestore(content, 'merge');
+      await executeTextRestore(content, 'merge');
     } catch {
       setBackupFeedback({ tone: 'error', text: '❌ 無法讀取選擇的檔案，請確認檔案格式為 .json 或 .txt。' });
     }
@@ -527,11 +733,11 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 text-sm font-extrabold text-emerald-900 hover:bg-emerald-100"
           >
             <Smartphone className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-            📲 換手機備份／還原
+            📲 6 碼輕省移轉／備份
           </button>
         </div>
         <p className="mt-1 text-sm text-slate-600">
-          點「<strong>套用範例直接改</strong>」或「<strong>複製範例</strong>」，照固定格式改完貼上就好，不用管空格；存入後新增行程就能直接快選。
+          五大常用分類（含<strong>常用行程</strong>）都支援「<strong>套用範例直接改</strong>」整批貼上建立，<strong>不需綁日期、不會動到工管表</strong>；換裝置用 <strong>6 碼短碼</strong> 一秒搬完。
         </p>
         <div role="group" aria-label="常用分類" className="mt-3 grid grid-cols-3 gap-1.5 sm:grid-cols-5">
           {tabs.map((t) => (
@@ -850,14 +1056,82 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
         </section>
       )}
 
-      {/* 常用行程 */}
+      {/* ⭐ 常用行程（直接整批貼上或單筆表單建立，完全不綁日期、不寫入任何日期的工管表！） */}
       {tab === 'items' && (
         <section className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-          <p className="text-xs text-slate-600">
-            新增行程時勾選「⭐ 同時存成常用行程」，或在工管表卡片按「⭐ 存常用」即可加入；之後新增時按「⭐ 選常用行程」→ 這裡按「帶入整筆」，一次填好全部欄位（時間、人員請再確認）。
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <h2 className="text-base font-extrabold text-slate-900">⭐ 常用行程（不需綁日期、不會寫入工管表）</h2>
+              <p className="text-xs text-slate-600">
+                可直接在下方<strong>整段貼上一次建立多筆</strong>，或點右側「用表單新增單筆」；之後新增每日行程時點「⭐ 選常用行程」就能一鍵帶入。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setEditingTpl({
+                  templateId: null,
+                  item: createBlankUnifiedItem('2000-01-01', 'task'),
+                  modalTitle: '➕ 新增常用行程（僅存本機常用，不上工管表）',
+                })
+              }
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              用表單新增單筆
+            </button>
+          </div>
+
+          <PasteBox
+            id="fav-paste-saved-items"
+            label="常用行程（不綁日期，可一次貼 10 筆以上）"
+            formatRule="時間/名稱/地點/主持長官/承辦人/與會人員/攜帶物品/備註"
+            required="行程或會議名稱"
+            ruleNote="時間可填「0830-0930」或「待定」，後面沒用到的欄位可直接省略（中間跳過用 // 留空）；也支援直接貼上整段多行 LINE 行程訊息（含 🚗派車明細）！"
+            example={SAVED_ITEM_SIMPLE_EXAMPLE}
+            extraExample={{
+              buttonLabel: '套用含派車多行範例',
+              content: SAVED_ITEM_VEHICLE_EXAMPLE,
+            }}
+            parse={(t) => parseSavedItemsPaste(t, dict)}
+            renderRow={(tpl) => {
+              const k = tpl.item.kind ?? 'task';
+              return (
+                <div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={`rounded-full px-2 py-0.5 text-xs font-bold ring-1 ${KIND_META[k].badge}`}>
+                      {KIND_META[k].icon}
+                      {KIND_META[k].label}
+                    </span>
+                    <span className="font-mono text-xs font-bold text-slate-600">
+                      {tpl.item.startTime
+                        ? `${tpl.item.startTime}${tpl.item.endTime ? `-${tpl.item.endTime}` : ''}`
+                        : '時間待定'}
+                    </span>
+                    <strong>{tpl.name}</strong>
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-600">
+                    {[
+                      (tpl.item.locations || []).join(tpl.item.routeMode === 'route' ? ' ➡️ ' : '、'),
+                      tpl.item.host?.rankName ? `主持：${tpl.item.host.rankName}` : '',
+                      tpl.item.convenor?.rankName ? `承辦：${tpl.item.convenor.rankName}` : '',
+                      tpl.item.attendees?.length ? `與會：${tpl.item.attendees.join('、')}` : '',
+                      tpl.item.carryItems?.length ? `物品：${tpl.item.carryItems.join('、')}` : '',
+                      tpl.item.needVehicle ? '🚗含派車' : '',
+                      tpl.item.remark ? `📝${tpl.item.remark}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join('｜')}
+                  </div>
+                </div>
+              );
+            }}
+            onSave={(rows) => resultText(importSavedItems(rows))}
+          />
+
+          <SavedHeader title="已存常用行程（新增行程時點「選常用行程」一鍵帶入）" count={dict.savedItems?.length || 0} />
           {(dict.savedItems || []).length === 0 ? (
-            <Empty text="還沒有常用行程" />
+            <Empty text="還沒有常用行程，點上方「套用範例直接改」或「用表單新增單筆」即可建立" />
           ) : (
             <ul className="space-y-1.5">
               {(dict.savedItems || []).map((t) => {
@@ -866,6 +1140,13 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
                   <ListRow
                     key={t.id}
                     label={t.name}
+                    onEdit={() =>
+                      setEditingTpl({
+                        templateId: t.id,
+                        item: templateToEditableItem(t),
+                        modalTitle: `✏️ 編輯常用行程「${t.name}」`,
+                      })
+                    }
                     onDelete={() => removeSavedItem(t.id)}
                     {...(picking ? { pickText: '帶入整筆', onPick: () => handlePick({ type: 'template', id: t.id }) } : {})}
                   >
@@ -878,11 +1159,16 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
                     </div>
                     <div className="mt-0.5 text-xs text-slate-600">
                       {[
-                        t.item.startTime ? `${t.item.startTime}${t.item.endTime ? `-${t.item.endTime}` : ''}` : '',
-                        (t.item.locations || []).join(' ➡️ '),
+                        t.item.startTime
+                          ? `${t.item.startTime}${t.item.endTime ? `-${t.item.endTime}` : ''}`
+                          : '時間待定',
+                        (t.item.locations || []).join(t.item.routeMode === 'route' ? ' ➡️ ' : '、'),
                         t.item.host?.rankName ? `主持：${t.item.host.rankName}` : '',
                         t.item.convenor?.rankName ? `承辦：${t.item.convenor.rankName}` : '',
-                        t.item.needVehicle ? '需派車' : '',
+                        t.item.attendees?.length ? `與會：${t.item.attendees.join('、')}` : '',
+                        t.item.carryItems?.length ? `物品：${t.item.carryItems.join('、')}` : '',
+                        t.item.needVehicle ? '🚗需派車' : '',
+                        t.item.remark ? `📝${t.item.remark}` : '',
                       ]
                         .filter(Boolean)
                         .join('｜')}
@@ -895,227 +1181,157 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
         </section>
       )}
 
-      {/* 換手機／跨瀏覽器備份與還原 */}
+      {/* 換手機／跨裝置移轉（主推 6 碼雲端短碼＋保留高壓縮短備份碼與備份檔） */}
       <details
         id="fav-backup-panel"
         ref={backupPanelRef}
         open={backupOpen}
         onToggle={(e) => setBackupOpen((e.currentTarget as HTMLDetailsElement).open)}
-        className="scroll-my-20 rounded-2xl border-2 border-slate-200 bg-white p-4 shadow-card"
+        className="scroll-my-20 rounded-2xl border-2 border-emerald-200 bg-white p-4 shadow-card"
       >
         <summary className="min-h-[44px] cursor-pointer text-base font-extrabold text-slate-900">
-          📲 換手機／換瀏覽器：備份與還原我的常用
+          📲 跨手機／跨電腦輕省移轉（6 碼短碼・壓縮備份碼・備份檔）
         </summary>
 
         <div className="mt-3 space-y-4">
-          <p className="rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-700 ring-1 ring-slate-200">
-            常用資料只保存在<strong>目前這台裝置的這個瀏覽器</strong>裡（不上雲端，因此換手機、換瀏覽器、或在 LINE 內建瀏覽器與 Safari／Chrome 之間不會自動同步）。請在原本手機<strong>複製備份碼（或下載備份檔）</strong>，傳到新手機貼上並按「<strong>立即還原</strong>」即可完整搬移，不受不同網路或 IP 影響。
-          </p>
-
-          {/* 步驟 1：匯出 */}
-          <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+          {/* ══════════ 主推：6 碼雲端移轉短碼 ══════════ */}
+          <div className="space-y-3 rounded-2xl border-2 border-emerald-300 bg-emerald-50/50 p-3.5">
             <div className="flex flex-wrap items-baseline justify-between gap-1">
-              <h3 className="text-sm font-extrabold text-slate-900">步驟 1｜在原本有資料的手機（匯出備份）</h3>
-              <span className="text-xs font-bold text-slate-600">
+              <h3 className="flex items-center gap-1.5 text-base font-extrabold text-emerald-950">
+                <KeyRound className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                ⚡ 最輕省：6 碼移轉短碼（免貼長文字、領完自動刪雲端）
+              </h3>
+              <span className="text-xs font-bold text-slate-700">
                 本機目前：{formatDictionarySummary(localSummary)}
               </span>
             </div>
 
-            {localSummary.total === 0 ? (
-              <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-950">
-                ⚠️ 目前這個瀏覽器是空的（0 筆常用資料）。若你要搬移舊常用，請回到<strong>原本建立常用的那支手機與同一個瀏覽器</strong>（例如原本在 LINE 裡建立，就從 LINE 打開）再按複製備份碼。
-              </p>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={handleCopyBackupCode}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-extrabold text-white hover:bg-slate-800"
-                >
-                  {copiedBackup ? (
-                    <Check className="h-4 w-4 text-emerald-400" aria-hidden="true" />
-                  ) : (
-                    <Copy className="h-4 w-4" aria-hidden="true" />
-                  )}
-                  {copiedBackup ? '已複製備份碼' : '複製備份碼'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleShareBackupCode}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-bold text-slate-800 hover:bg-slate-100"
-                >
-                  <Share2 className="h-4 w-4" aria-hidden="true" />
-                  分享備份碼（LINE）
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadBackupFile}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-bold text-slate-800 hover:bg-slate-100"
-                >
-                  <Download className="h-4 w-4" aria-hidden="true" />
-                  下載備份檔 (.json)
-                </button>
-              </div>
-            )}
-
-            {localSummary.total > 0 && showExportBox && (
-              <div className="space-y-1.5 pt-1">
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="fav-export-code" className="text-xs font-bold text-slate-600">
-                    備份碼文字（若自動複製受阻，可點此框全選複製）：
-                  </label>
+            <div className="grid gap-3 md:grid-cols-2">
+              {/* 發送端：產生 6 碼 */}
+              <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-white p-3">
+                <p className="text-xs font-extrabold text-slate-800">1️⃣ 在有資料的裝置（舊手機／電腦／助手）</p>
+                {localSummary.total === 0 ? (
+                  <p className="rounded-lg bg-amber-50 p-2.5 text-xs font-bold text-amber-900 ring-1 ring-amber-200">
+                    目前這台瀏覽器是空的（0 筆），請在有常用資料的那台裝置按「產生 6 碼移轉碼」。
+                  </p>
+                ) : (
                   <button
                     type="button"
-                    onClick={() => setShowExportBox(false)}
-                    className="min-h-[36px] rounded-lg px-2 text-xs font-bold text-slate-500 hover:bg-slate-200"
+                    disabled={generatingShort}
+                    onClick={handleGenerateShortCode}
+                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-extrabold text-white hover:bg-slate-800 disabled:opacity-50"
                   >
-                    收起
+                    <KeyRound className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                    {generatingShort ? '產生中…' : '⚡ 產生 6 碼移轉碼'}
                   </button>
-                </div>
-                <textarea
-                  id="fav-export-code"
-                  ref={exportCodeRef}
-                  readOnly
-                  rows={3}
-                  value={currentBackupCode}
-                  onFocus={(e) => e.currentTarget.select()}
-                  className="w-full rounded-xl border border-slate-300 bg-white p-2.5 font-mono text-xs text-slate-700"
-                />
+                )}
+
+                {activeShortCode && (
+                  <div className="space-y-2 rounded-xl border-2 border-emerald-400 bg-emerald-50 p-3 text-center">
+                    <p className="text-xs font-bold text-emerald-900">請在新手機輸入以下 6 碼（24 小時內有效，領完即刪）：</p>
+                    <div
+                      data-testid="short-transfer-code"
+                      className="font-mono text-3xl font-black tracking-widest text-slate-950"
+                    >
+                      {activeShortCode.formattedCode}
+                    </div>
+                    <p className="text-[11px] font-semibold text-slate-600">{activeShortCode.summaryText}</p>
+                    <div className="flex flex-wrap justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyText(activeShortCode.code);
+                          if (ok) {
+                            setCopiedShort(true);
+                            window.setTimeout(() => setCopiedShort(false), 2000);
+                          }
+                        }}
+                        className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-white px-3 text-xs font-extrabold text-slate-800 ring-1 ring-slate-300 hover:bg-slate-100"
+                      >
+                        {copiedShort ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copiedShort ? '已複製 6 碼' : '複製 6 碼'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleRevokeShortCode}
+                        className="inline-flex min-h-[40px] items-center gap-1 rounded-lg px-2.5 text-xs font-bold text-red-700 hover:bg-red-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        立即作廢
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          {/* 步驟 2：還原 */}
-          <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5">
-            <h3 className="text-sm font-extrabold text-slate-900">步驟 2｜在新手機／新瀏覽器（貼上備份碼或選檔還原）</h3>
-
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const clip = await navigator.clipboard.readText();
-                    if (clip && clip.trim()) {
-                      setImportCode(clip);
-                      setBackupFeedback(null);
-                    } else {
-                      setBackupFeedback({
-                        tone: 'warn',
-                        text: '剪貼簿目前是空的，請在下方輸入框長按選「貼上」。',
-                      });
-                    }
-                  } catch {
-                    setBackupFeedback({
-                      tone: 'warn',
-                      text: '瀏覽器詢問或阻擋剪貼簿讀取，請直接在下方輸入框長按選「貼上」。',
-                    });
-                  }
-                }}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-bold text-slate-800 hover:bg-slate-50"
-              >
-                <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
-                從剪貼簿貼上備份碼
-              </button>
-
-              <input
-                ref={fileInputRef}
-                id="fav-import-file"
-                type="file"
-                accept=".json,.txt,application/json,text/plain"
-                onChange={handleFileUpload}
-                className="visually-hidden"
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-400 bg-white px-3.5 text-sm font-extrabold text-emerald-900 hover:bg-emerald-50"
-              >
-                <FolderOpen className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-                選擇備份檔還原 (.json)
-              </button>
-
-              {importCode && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setImportCode('');
+              {/* 接收端：輸入 6 碼領取 */}
+              <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-white p-3">
+                <label htmlFor="fav-claim-short" className="block text-xs font-extrabold text-slate-800">
+                  2️⃣ 在新手機／新瀏覽器輸入 6 碼領取
+                </label>
+                <input
+                  id="fav-claim-short"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={9}
+                  value={claimCodeInput}
+                  onChange={(e) => {
+                    setClaimCodeInput(e.target.value);
+                    setConfirmOverwriteShort(false);
                     setBackupFeedback(null);
                   }}
-                  className="min-h-[44px] rounded-xl px-3 text-sm font-bold text-slate-600 hover:bg-slate-200/70"
-                >
-                  清空
-                </button>
-              )}
-            </div>
-
-            <label htmlFor="fav-import" className="block text-xs font-bold text-slate-700">
-              貼上備份碼（OPS-DICT-V1:...）後，請按下方「立即還原」：
-            </label>
-            <textarea
-              id="fav-import"
-              rows={3}
-              value={importCode}
-              onChange={(e) => {
-                setImportCode(e.target.value);
-                setBackupFeedback(null);
-              }}
-              spellCheck={false}
-              placeholder="在此長按貼上 OPS-DICT-V1:... 備份碼"
-              className="w-full rounded-xl border border-slate-400 bg-white p-3 font-mono text-sm text-slate-900"
-            />
-
-            {/* 貼上後即時預覽解析結果 */}
-            {importPreview && (
-              <div
-                className={`rounded-xl border px-3 py-2 text-xs font-bold ${
-                  !importPreview.ok
-                    ? 'border-red-300 bg-red-50 text-red-900'
-                    : importPreview.summary.total === 0
-                      ? 'border-amber-300 bg-amber-50 text-amber-950'
-                      : 'border-emerald-300 bg-emerald-100/70 text-emerald-950'
-                }`}
-              >
-                {!importPreview.ok
-                  ? `❌ ${importPreview.error}`
-                  : importPreview.summary.total === 0
-                    ? '⚠️ 這組備份碼裡是空的（0 筆資料），請回原本有資料的手機與瀏覽器重新複製。'
-                    : `✅ 備份碼有效！準備載入：${formatDictionarySummary(importPreview.summary)}`}
+                  placeholder="輸入 6 位數字（例：847291）"
+                  className="min-h-[48px] w-full rounded-xl border border-slate-400 bg-slate-50 px-3 text-center font-mono text-xl font-extrabold tracking-widest text-slate-900 placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal focus:bg-white"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={!isSixDigitCode(claimCodeInput) || claimingShort}
+                    onClick={() => handleClaimShortCode('merge')}
+                    className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-45"
+                  >
+                    <Upload className="h-4 w-4" aria-hidden="true" />
+                    {claimingShort ? '領取中…' : '領取還原（合併）'}
+                  </button>
+                  {confirmOverwriteShort ? (
+                    <div className="flex items-center gap-1 rounded-xl border border-red-300 bg-red-50 p-1">
+                      <button
+                        type="button"
+                        disabled={claimingShort}
+                        onClick={() => handleClaimShortCode('overwrite')}
+                        className="min-h-[40px] rounded-lg bg-red-600 px-2.5 text-xs font-extrabold text-white hover:bg-red-700"
+                      >
+                        確認覆蓋
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmOverwriteShort(false)}
+                        className="min-h-[40px] rounded-lg bg-white px-2 text-xs font-bold text-slate-700 ring-1 ring-slate-300"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!isSixDigitCode(claimCodeInput) || claimingShort}
+                      onClick={() => {
+                        if (localSummary.total > 0) setConfirmOverwriteShort(true);
+                        else void handleClaimShortCode('overwrite');
+                      }}
+                      className="inline-flex min-h-[48px] items-center justify-center gap-1 rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-45"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      覆蓋
+                    </button>
+                  )}
+                </div>
               </div>
-            )}
-
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={!importCode.trim()}
-                onClick={() => executeRestore(importCode, 'merge')}
-                className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-45"
-              >
-                <Upload className="h-4 w-4" aria-hidden="true" />
-                立即還原（合併保留現有）
-              </button>
-              <button
-                type="button"
-                disabled={!importCode.trim()}
-                onClick={() => {
-                  if (
-                    localSummary.total > 0 &&
-                    !window.confirm(
-                      `這支手機目前已存有 ${localSummary.total} 筆常用資料，確定要用備份內容「完整覆蓋」取代嗎？（若想保留兩邊資料請按「立即還原（合併保留現有）」）`
-                    )
-                  ) {
-                    return;
-                  }
-                  executeRestore(importCode, 'overwrite');
-                }}
-                className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-45"
-              >
-                <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                覆蓋還原（完全換成備份）
-              </button>
             </div>
           </div>
 
-          {/* 就地顯示的操作結果訊息（不會跳到頁面頂端被遮住） */}
+          {/* 就地顯示的操作結果訊息 */}
           <div role="status" aria-live="polite">
             {backupFeedback && (
               <div
@@ -1131,8 +1347,236 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({ pickFor = null, on
               </div>
             )}
           </div>
+
+          {/* ══════════ 備援：高壓縮短備份碼（OPS-DICT-V2）與備份檔 (.json) ══════════ */}
+          <details className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+            <summary className="min-h-[40px] cursor-pointer text-sm font-extrabold text-slate-800">
+              📦 離線保存／檔案備份（壓縮短備份碼已縮短約 75%・支援選備份檔一鍵還原）
+            </summary>
+
+            <div className="mt-3 space-y-3">
+              {/* 匯出壓縮碼或 JSON 檔 */}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={localSummary.total === 0}
+                  onClick={handleCopyCompressedBackup}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-sm font-extrabold text-white hover:bg-slate-800 disabled:opacity-45"
+                >
+                  {copiedBackup ? (
+                    <Check className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  {copiedBackup ? '已複製壓縮備份碼' : '複製壓縮短備份碼'}
+                </button>
+                <button
+                  type="button"
+                  disabled={localSummary.total === 0}
+                  onClick={handleShareCompressedBackup}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-45"
+                >
+                  <Share2 className="h-4 w-4" aria-hidden="true" />
+                  分享備份碼
+                </button>
+                <button
+                  type="button"
+                  disabled={localSummary.total === 0}
+                  onClick={handleDownloadBackupFile}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-45"
+                >
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  下載備份檔 (.json)
+                </button>
+              </div>
+
+              {showExportBox && compressedCode && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="fav-export-code" className="text-xs font-bold text-slate-600">
+                      壓縮短備份碼（共 {compressedCode.length} 字）：
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowExportBox(false)}
+                      className="min-h-[36px] rounded-lg px-2 text-xs font-bold text-slate-500 hover:bg-slate-200"
+                    >
+                      收起
+                    </button>
+                  </div>
+                  <textarea
+                    id="fav-export-code"
+                    ref={exportCodeRef}
+                    readOnly
+                    rows={3}
+                    value={compressedCode}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="w-full rounded-xl border border-slate-300 bg-white p-2.5 font-mono text-xs text-slate-700"
+                  />
+                </div>
+              )}
+
+              {/* 選檔或貼上備份碼還原 */}
+              <div className="space-y-2 border-t border-slate-200 pt-3">
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    ref={fileInputRef}
+                    id="fav-import-file"
+                    type="file"
+                    accept=".json,.txt,application/json,text/plain"
+                    onChange={handleFileUpload}
+                    className="visually-hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-400 bg-white px-3.5 text-sm font-extrabold text-emerald-900 hover:bg-emerald-50"
+                  >
+                    <FolderOpen className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                    選擇備份檔直接還原 (.json)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const clip = await navigator.clipboard.readText();
+                        if (clip && clip.trim()) {
+                          setImportCode(clip);
+                          setBackupFeedback(null);
+                        } else {
+                          setBackupFeedback({
+                            tone: 'warn',
+                            text: '剪貼簿目前是空的，請在下方輸入框長按選「貼上」。',
+                          });
+                        }
+                      } catch {
+                        setBackupFeedback({
+                          tone: 'warn',
+                          text: '瀏覽器詢問或阻擋剪貼簿讀取，請直接在下方輸入框長按選「貼上」。',
+                        });
+                      }
+                    }}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-bold text-slate-800 hover:bg-slate-100"
+                  >
+                    <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
+                    從剪貼簿貼上備份碼
+                  </button>
+                  {importCode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setImportCode('');
+                        setConfirmOverwriteText(false);
+                        setBackupFeedback(null);
+                      }}
+                      className="min-h-[44px] rounded-xl px-3 text-sm font-bold text-slate-600 hover:bg-slate-200/70"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+
+                <label htmlFor="fav-import" className="block text-xs font-bold text-slate-700">
+                  或貼上備份碼（相容新版 V2 短碼、舊版 V1 與 JSON）：
+                </label>
+                <textarea
+                  id="fav-import"
+                  rows={3}
+                  value={importCode}
+                  onChange={(e) => {
+                    setImportCode(e.target.value);
+                    setConfirmOverwriteText(false);
+                    setBackupFeedback(null);
+                  }}
+                  spellCheck={false}
+                  placeholder="在此貼上 OPS-DICT-V2:... 或 OPS-DICT-V1:... 備份碼"
+                  className="w-full rounded-xl border border-slate-400 bg-white p-3 font-mono text-sm text-slate-900"
+                />
+
+                {importPreview && (
+                  <div
+                    className={`rounded-xl border px-3 py-2 text-xs font-bold ${
+                      !importPreview.ok
+                        ? 'border-red-300 bg-red-50 text-red-900'
+                        : importPreview.summary.total === 0
+                          ? 'border-amber-300 bg-amber-50 text-amber-950'
+                          : 'border-emerald-300 bg-emerald-100/70 text-emerald-950'
+                    }`}
+                  >
+                    {!importPreview.ok
+                      ? `❌ ${importPreview.error}`
+                      : importPreview.summary.total === 0
+                        ? '⚠️ 這組備份碼裡是空的（0 筆資料）。'
+                        : `✅ 備份碼有效！準備載入：${formatDictionarySummary(importPreview.summary)}`}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={!importCode.trim()}
+                    onClick={() => executeTextRestore(importCode, 'merge')}
+                    className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-45"
+                  >
+                    <Upload className="h-4 w-4" aria-hidden="true" />
+                    立即還原（合併保留現有）
+                  </button>
+                  {confirmOverwriteText ? (
+                    <div className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 bg-red-50 p-1">
+                      <button
+                        type="button"
+                        onClick={() => executeTextRestore(importCode, 'overwrite')}
+                        className="min-h-[40px] rounded-lg bg-red-600 px-3 text-xs font-extrabold text-white hover:bg-red-700"
+                      >
+                        確認覆蓋本機 {localSummary.total} 筆
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmOverwriteText(false)}
+                        className="min-h-[40px] rounded-lg bg-white px-2.5 text-xs font-bold text-slate-700 ring-1 ring-slate-300"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!importCode.trim()}
+                      onClick={() => {
+                        if (localSummary.total > 0) setConfirmOverwriteText(true);
+                        else void executeTextRestore(importCode, 'overwrite');
+                      }}
+                      className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-45"
+                    >
+                      <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                      覆蓋還原
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
       </details>
+
+      {/* 單筆常用行程新增／編輯彈窗（無日期、純存常用儲存，不寫入任何工管表） */}
+      <UnifiedEditorModal
+        open={Boolean(editingTpl)}
+        initialItem={editingTpl?.item || null}
+        dayItems={[]}
+        title={editingTpl?.modalTitle || '⭐ 常用行程'}
+        submitLabel="💾 存入常用行程（不上工管表）"
+        templateOnly
+        onClose={() => setEditingTpl(null)}
+        onSave={(finalItem) => {
+          const built = buildSavedTemplate(finalItem);
+          const toSave: SavedItemTemplate = editingTpl?.templateId
+            ? { ...built, id: editingTpl.templateId }
+            : built;
+          upsertSavedItem(toSave);
+          flash(`⭐ 已存入常用行程「${toSave.name}」（未寫入任何日期工管表）`);
+        }}
+      />
     </div>
   );
 };

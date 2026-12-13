@@ -40,7 +40,7 @@ interface UnifiedCardProps {
   expanded?: boolean;
   onToggleExpand?: () => void;
   onEdit?: (item: ScheduleItem) => void;
-  onDelete?: (item: ScheduleItem) => void;
+  onDelete?: (item: ScheduleItem) => void | Promise<void>;
   onSaveFavorite?: (item: ScheduleItem) => void;
   /** 拖曳把手（放在最左側，折疊時同樣顯示，與右側展開鈕分開避免誤觸） */
   handle?: React.ReactNode;
@@ -112,6 +112,8 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   const showTbd = pendingTime ? pendingTime.isTBD : item.isTBD;
   const meta = KIND_META[u.kind];
   const [copied, setCopied] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const locText = formatLocationsSmart(u.locations, item.routeMode === 'route' ? ' ➡️ ' : '、');
 
   const compactTimeText =
@@ -397,16 +399,47 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
               存常用
             </button>
           )}
-          {onDelete && (
-            <button
-              type="button"
-              onClick={() => onDelete(item)}
-              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl px-3 text-sm font-bold text-red-700 hover:bg-red-50"
-            >
-              <Trash2 className="h-4 w-4" aria-hidden="true" />
-              刪除
-            </button>
-          )}
+          {onDelete &&
+            (confirmingDelete ? (
+              <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-red-300 bg-red-50 p-1">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={async () => {
+                    setDeleting(true);
+                    try {
+                      await onDelete(item);
+                    } finally {
+                      setDeleting(false);
+                      setConfirmingDelete(false);
+                    }
+                  }}
+                  aria-label={`確認刪除「${item.title}」`}
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-red-600 px-3 text-sm font-extrabold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  {deleting ? '刪除中…' : '確認刪除'}
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setConfirmingDelete(false)}
+                  className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  取消
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmingDelete(true)}
+                aria-label={`刪除「${item.title}」`}
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-xl px-3 text-sm font-bold text-red-700 hover:bg-red-50"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                刪除
+              </button>
+            ))}
         </div>
       </div>
     </article>

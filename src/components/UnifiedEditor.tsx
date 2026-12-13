@@ -599,6 +599,8 @@ export interface UnifiedEditorFormProps {
   inModal?: boolean;
   /** 「⭐ 選常用行程」：前往常用儲存（由父層保存草稿並切換頁面） */
   onOpenFavorites?: () => void;
+  /** 純常用行程範本編輯模式（不強制填開始時間、不顯示「同時存成常用」勾選框） */
+  templateOnly?: boolean;
 }
 
 export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
@@ -610,6 +612,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   onCancel,
   inModal = false,
   onOpenFavorites,
+  templateOnly = false,
 }) => {
   const uid = useId();
   const [dict, setDict] = useState<PersonalDictionary>(() => getPersonalDictionary());
@@ -870,7 +873,8 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     e.preventDefault();
     const errs: string[] = [];
     if (!value.title.trim()) errs.push(`請填寫${kind === 'meeting' ? '會議' : '行程'}名稱`);
-    if (!value.isTBD && !/^\d{4}$/.test(value.startTime)) errs.push('請填寫開始時間（或勾選「時間待定」）');
+    if (!templateOnly && !value.isTBD && !/^\d{4}$/.test(value.startTime))
+      errs.push('請填寫開始時間（或勾選「時間待定」）');
     if (!value.isTBD && /^\d{4}$/.test(value.startTime) && /^\d{4}$/.test(value.endTime) && !spanMinutes(value.startTime, value.endTime))
       errs.push('結束時間要晚於開始時間');
     if (value.needVehicle) {
@@ -889,12 +893,14 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       document.getElementById(`${uid}-errors`)?.focus();
       return;
     }
-    const f = finalizeItem(value);
+    const normalizedVal =
+      templateOnly && !value.isTBD && !/^\d{4}$/.test(value.startTime) ? { ...value, isTBD: true } : value;
+    const f = finalizeItem(normalizedVal);
     setSubmitting(true);
     try {
       await onSubmit(f);
       rememberQuick(f);
-      if (saveAsTemplate) upsertSavedItem(buildSavedTemplate(f));
+      if (!templateOnly && saveAsTemplate) upsertSavedItem(buildSavedTemplate(f));
     } finally {
       setSubmitting(false);
     }
@@ -1744,15 +1750,17 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
       {/* 動作列 */}
       <div className={`sticky z-10 space-y-2 ${inModal ? 'bottom-0' : 'editor-action-bar'} rounded-2xl border border-slate-200 bg-white/95 p-3 shadow-elevated backdrop-blur`}>
-        <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-bold text-slate-700">
-          <input
-            type="checkbox"
-            checked={saveAsTemplate}
-            onChange={(e) => setSaveAsTemplate(e.target.checked)}
-            className="h-5 w-5 accent-amber-500"
-          />
-          ⭐ 同時存成常用行程（之後可一鍵帶入）
-        </label>
+        {!templateOnly && (
+          <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-bold text-slate-700">
+            <input
+              type="checkbox"
+              checked={saveAsTemplate}
+              onChange={(e) => setSaveAsTemplate(e.target.checked)}
+              className="h-5 w-5 accent-amber-500"
+            />
+            ⭐ 同時存成常用行程（之後可一鍵帶入）
+          </label>
+        )}
         <div className="flex flex-wrap gap-2">
           <button
             type="submit"
@@ -1784,9 +1792,10 @@ export const UnifiedEditorModal: React.FC<{
   title: string;
   submitLabel?: string;
   onClose: () => void;
-  onSave: (finalItem: ScheduleItem) => Promise<void>;
+  onSave: (finalItem: ScheduleItem) => Promise<void> | void;
   onOpenFavorites?: (draft: ScheduleItem) => void;
-}> = ({ open, initialItem, dayItems, title, submitLabel = '💾 儲存', onClose, onSave, onOpenFavorites }) => {
+  templateOnly?: boolean;
+}> = ({ open, initialItem, dayItems, title, submitLabel = '💾 儲存', onClose, onSave, onOpenFavorites, templateOnly = false }) => {
   const [draft, setDraft] = useState<ScheduleItem | null>(null);
 
   useEffect(() => {
@@ -1807,6 +1816,7 @@ export const UnifiedEditorModal: React.FC<{
           }}
           onCancel={onClose}
           inModal
+          templateOnly={templateOnly}
           onOpenFavorites={onOpenFavorites ? () => onOpenFavorites(draft) : undefined}
         />
       )}

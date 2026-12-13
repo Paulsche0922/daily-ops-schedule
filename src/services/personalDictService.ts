@@ -167,6 +167,68 @@ export function formatDictionarySummary(s: DictionarySummary): string {
   return `共 ${s.total} 筆（${parts.join('、')}）`;
 }
 
+function compactSavedItemForExport(t: SavedItemTemplate): Record<string, unknown> {
+  const it = t.item || {};
+  const slimItem: Record<string, unknown> = {};
+  if (it.kind && it.kind !== 'task') slimItem.kind = it.kind;
+  if (it.categoryIcon && it.categoryIcon !== (it.kind === 'meeting' ? '📌' : '📋')) {
+    slimItem.categoryIcon = it.categoryIcon;
+  }
+  if (it.title) slimItem.title = it.title;
+  if (it.startTime) slimItem.startTime = it.startTime;
+  if (it.endTime) slimItem.endTime = it.endTime;
+  if (it.durationMinutes) slimItem.durationMinutes = it.durationMinutes;
+  if (it.routeMode && it.routeMode !== 'venue') slimItem.routeMode = it.routeMode;
+  if (it.locations && it.locations.length > 0) slimItem.locations = it.locations;
+  if (it.host?.rankName) {
+    slimItem.host = {
+      rankName: it.host.rankName,
+      ...(it.host.unit ? { unit: it.host.unit } : {}),
+      ...(it.host.phone ? { phone: it.host.phone } : {}),
+    };
+  }
+  if (it.convenor?.rankName) {
+    slimItem.convenor = {
+      rankName: it.convenor.rankName,
+      ...(it.convenor.unit ? { unit: it.convenor.unit } : {}),
+      ...(it.convenor.phone ? { phone: it.convenor.phone } : {}),
+    };
+  }
+  if (it.attendees && it.attendees.length > 0) slimItem.attendees = it.attendees;
+  if (it.carryItems && it.carryItems.length > 0) slimItem.carryItems = it.carryItems;
+  if (it.needVehicle) slimItem.needVehicle = true;
+  if (it.vehicleGroups && it.vehicleGroups.length > 0) {
+    slimItem.vehicleGroups = it.vehicleGroups
+      .map((g) => ({
+        ...(g.groupTitle ? { groupTitle: g.groupTitle } : {}),
+        ...(g.displayStyle && g.displayStyle !== 'inline' ? { displayStyle: g.displayStyle } : {}),
+        vehicles: (g.vehicles || []).map((v) => ({
+          plate: v.plate,
+          ...(v.icon && v.icon !== '🚗' ? { icon: v.icon } : {}),
+          ...(v.vehicleType ? { vehicleType: v.vehicleType } : {}),
+          ...(v.custodianUnit ? { custodianUnit: v.custodianUnit } : {}),
+          ...(v.operatingUnit && v.operatingUnit !== v.custodianUnit ? { operatingUnit: v.operatingUnit } : {}),
+          ...(v.purpose ? { purpose: v.purpose } : {}),
+          ...(v.commander ? { commander: v.commander } : {}),
+          ...(v.commanderPhone ? { commanderPhone: v.commanderPhone } : {}),
+          ...(v.driver ? { driver: v.driver } : {}),
+          ...(v.driverPhone ? { driverPhone: v.driverPhone } : {}),
+          ...(v.assemblyPoint ? { assemblyPoint: v.assemblyPoint } : {}),
+          ...(v.destination ? { destination: v.destination } : {}),
+          ...(v.note ? { note: v.note } : {}),
+        })),
+      }))
+      .filter((g) => g.vehicles.length > 0);
+  }
+  if (it.remark) slimItem.remark = it.remark;
+
+  return {
+    id: t.id,
+    name: t.name,
+    item: slimItem,
+  };
+}
+
 function compactDictionaryForExport(dict: PersonalDictionary): Record<string, unknown> {
   const payload: Record<string, unknown> = { _v: 2 };
   if (dict.people.length > 0) {
@@ -197,24 +259,67 @@ function compactDictionaryForExport(dict: PersonalDictionary): Record<string, un
   if ((dict.vehicleTypes || []).length > 0) payload.vehicleTypes = dict.vehicleTypes;
   if (dict.materialsAndRules.length > 0) payload.materialsAndRules = dict.materialsAndRules;
   if (dict.uniforms.length > 0) payload.uniforms = dict.uniforms;
-  if ((dict.savedItems || []).length > 0) payload.savedItems = dict.savedItems;
+  if ((dict.savedItems || []).length > 0) {
+    payload.savedItems = (dict.savedItems || []).map(compactSavedItemForExport);
+  }
   if (dict.quick && Object.keys(dict.quick).length > 0) payload.quick = dict.quick;
   return payload;
 }
 
-/**
- * 匯出個人詞庫為跨手機備份碼（UTF-8 安全 Base64URL，不含 /、+、=，避免被 LINE 或貼上框誤拆）
- */
-export function exportDictionaryBackupCode(dict: PersonalDictionary = getPersonalDictionary()): string {
-  const json = JSON.stringify(compactDictionaryForExport(dict));
-  const bytes = new TextEncoder().encode(json);
+function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
-  const b64url = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  return `OPS-DICT-V1:${b64url}`;
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBytes(token: string): Uint8Array | null {
+  const compact = token.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+  if (!compact || compact.length % 4 === 1) return null;
+  const padded = compact + '='.repeat((4 - (compact.length % 4)) % 4);
+  try {
+    const binary = atob(padded);
+    return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 匯出個人詞庫為跨手機備份碼（同步版 V1：UTF-8 安全 Base64URL）
+ */
+export function exportDictionaryBackupCode(dict: PersonalDictionary = getPersonalDictionary()): string {
+  const json = JSON.stringify(compactDictionaryForExport(dict));
+  const bytes = new TextEncoder().encode(json);
+  return `OPS-DICT-V1:${bytesToBase64Url(bytes)}`;
+}
+
+/**
+ * 匯出高壓縮短備份碼（V2：Deflate 壓縮＋Base64URL，長度約縮短 70%～80%；若瀏覽器不支援壓縮自動退回 V1）
+ */
+export async function exportDictionaryCompressedCode(
+  dict: PersonalDictionary = getPersonalDictionary()
+): Promise<string> {
+  const json = JSON.stringify(compactDictionaryForExport(dict));
+  const rawBytes = new TextEncoder().encode(json);
+  if (typeof CompressionStream !== 'undefined') {
+    try {
+      const cs = new CompressionStream('deflate-raw');
+      const writer = cs.writable.getWriter();
+      void writer.write(rawBytes);
+      void writer.close();
+      const buf = await new Response(cs.readable).arrayBuffer();
+      const compressed = new Uint8Array(buf);
+      if (compressed.length < rawBytes.length) {
+        return `OPS-DICT-V2:${bytesToBase64Url(compressed)}`;
+      }
+    } catch {
+      // fallback to V1
+    }
+  }
+  return `OPS-DICT-V1:${bytesToBase64Url(rawBytes)}`;
 }
 
 /**
@@ -232,10 +337,10 @@ export function exportDictionaryBackupJson(dict: PersonalDictionary = getPersona
   );
 }
 
-/** 偵測一段文字是否像「換手機備份碼」或備份檔內容 */
+/** 偵測一段文字是否像「換手機備份碼（V1/V2）」或備份檔內容 */
 export function looksLikeBackupCode(rawText: string): boolean {
   const t = rawText.replace(/[\u200B-\u200D\uFEFF\u2060]/g, '').trim();
-  return /OPS-DICT-V1\s*[:：]/i.test(t) || /"_opsBackupVersion"\s*:/.test(t);
+  return /OPS-DICT-V[12]\s*[:：]/i.test(t) || /"_opsBackupVersion"\s*:/.test(t);
 }
 
 const KNOWN_DICT_KEYS = [
@@ -307,10 +412,53 @@ function normalizeDictionaryPayload(raw: Partial<PersonalDictionary>): PersonalD
     const dedupKey = `${id}::${name}`;
     if (seenSaved.has(dedupKey)) continue;
     seenSaved.add(dedupKey);
+    const it = t.item;
+    const kind = it.kind === 'meeting' ? 'meeting' : 'task';
+    const hydratedGroups = Array.isArray(it.vehicleGroups)
+      ? it.vehicleGroups.map((g, gi) => ({
+          id: g.id || `vg-${gi}`,
+          groupTitle: g.groupTitle || '',
+          displayStyle: g.displayStyle || ('inline' as const),
+          vehicles: Array.isArray(g.vehicles)
+            ? g.vehicles.map((v, vi) => ({
+                id: v.id || `veh-${gi}-${vi}`,
+                icon: v.icon || vehicleIconFor(v.vehicleType),
+                plate: (v.plate || '').trim().toUpperCase(),
+                purpose: v.purpose || '',
+                custodianUnit: v.custodianUnit || '',
+                operatingUnit: v.operatingUnit || v.custodianUnit || '',
+                commander: v.commander || '',
+                ...(v.commanderPhone ? { commanderPhone: v.commanderPhone } : {}),
+                driver: v.driver || '',
+                ...(v.driverPhone ? { driverPhone: v.driverPhone } : {}),
+                ...(v.assemblyPoint ? { assemblyPoint: v.assemblyPoint } : {}),
+                ...(v.destination ? { destination: v.destination } : {}),
+                ...(v.vehicleType ? { vehicleType: v.vehicleType } : {}),
+                ...(v.note ? { note: v.note } : {}),
+              }))
+            : [],
+        }))
+      : [];
     savedItems.push({
       id,
       name,
-      item: t.item,
+      item: {
+        kind,
+        categoryIcon: it.categoryIcon || (kind === 'meeting' ? '📌' : '📋'),
+        title: it.title || name,
+        startTime: it.startTime || '',
+        endTime: it.endTime || '',
+        ...(it.durationMinutes ? { durationMinutes: it.durationMinutes } : {}),
+        routeMode: it.routeMode === 'route' ? 'route' : 'venue',
+        locations: Array.isArray(it.locations) ? it.locations : [],
+        ...(it.host?.rankName ? { host: it.host } : {}),
+        ...(it.convenor?.rankName ? { convenor: it.convenor } : {}),
+        attendees: Array.isArray(it.attendees) ? it.attendees : [],
+        carryItems: Array.isArray(it.carryItems) ? it.carryItems : [],
+        needVehicle: Boolean(it.needVehicle || hydratedGroups.length > 0),
+        vehicleGroups: hydratedGroups,
+        remark: it.remark || '',
+      },
       createdAt: typeof t.createdAt === 'number' ? t.createdAt : Date.now(),
     });
   }
@@ -343,12 +491,16 @@ export type BackupParseResult =
   | { ok: false; error: string };
 
 /**
- * 解析備份碼或備份檔（容忍前後多餘訊息文字、換行、全形冒號、零寬字元、Base64 與 Base64URL）
+ * 解析同步備份碼（OPS-DICT-V1:...）或備份檔 JSON（容忍前後多餘訊息文字、換行、全形冒號、零寬字元）
  */
 export function parseDictionaryBackupCode(rawInput: string): BackupParseResult {
   const cleaned = rawInput.replace(/[\u200B-\u200D\uFEFF\u2060]/g, '').replace(/\u00A0/g, ' ').trim();
   if (!cleaned) {
     return { ok: false, error: '請先貼上備份碼，或選擇備份檔（.json）' };
+  }
+
+  if (/OPS-DICT-V2\s*[:：]/i.test(cleaned)) {
+    return { ok: false, error: '偵測到 V2 壓縮短備份碼，請使用非同步解壓縮還原。' };
   }
 
   let jsonStr = '';
@@ -362,29 +514,26 @@ export function parseDictionaryBackupCode(rawInput: string): BackupParseResult {
       return {
         ok: false,
         error:
-          '備份碼尾端出現「…」，代表在 LINE 被折疊截斷了！請回到 LINE 點開訊息的「顯示全部」再複製，或改用「下載備份檔」傳送。',
+          '備份碼尾端出現「…」，代表在 LINE 被折疊截斷了！請回到 LINE 點開訊息的「顯示全部」再複製，或改用「6 碼移轉短碼」。',
       };
     }
     const tokenMatch = afterMarker.match(/^[A-Za-z0-9+/\-_=\s]+/);
     if (!tokenMatch) {
-      return { ok: false, error: '備份碼格式不正確，請確認以 OPS-DICT-V1: 開頭並完整複製。' };
+      return { ok: false, error: '備份碼格式不正確，請確認以 OPS-DICT-V1: 或 OPS-DICT-V2: 開頭並完整複製。' };
     }
-    const compact = tokenMatch[0].replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
-    if (!compact || compact.length % 4 === 1) {
+    const bytes = base64UrlToBytes(tokenMatch[0]);
+    if (!bytes) {
       return {
         ok: false,
-        error: '備份碼長度不完整（可能複製時漏字，或超過通訊軟體字數上限被截斷），請重新完整複製或改傳「備份檔 (.json)」。',
+        error: '備份碼長度不完整（可能複製時漏字，或超過通訊軟體字數上限被截斷），建議改用「6 碼移轉短碼」或「備份檔 (.json)」。',
       };
     }
-    const padded = compact + '='.repeat((4 - (compact.length % 4)) % 4);
     try {
-      const binary = atob(padded);
-      const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
       jsonStr = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     } catch {
       return {
         ok: false,
-        error: '備份碼無法解碼（可能複製時少選到尾端文字或被截斷），請重新完整複製或改傳「備份檔 (.json)」。',
+        error: '備份碼無法解碼（可能複製時少選到尾端文字或被截斷），建議改用「6 碼移轉短碼」或「備份檔 (.json)」。',
       };
     }
   } else {
@@ -398,8 +547,8 @@ export function parseDictionaryBackupCode(rawInput: string): BackupParseResult {
     return {
       ok: false,
       error: markerMatch
-        ? '備份碼內容不完整（尾端可能被 LINE 或簡訊截斷），請重新完整複製，或改用「下載備份檔 (.json)」傳送。'
-        : '格式無法辨識：請貼上「OPS-DICT-V1:...」開頭的備份碼，或選擇常用備份檔（.json）。',
+        ? '備份碼內容不完整（尾端可能被 LINE 或簡訊截斷），建議改用「6 碼移轉短碼」或「備份檔 (.json)」。'
+        : '格式無法辨識：請輸入 6 碼移轉短碼、貼上「OPS-DICT-V2:...」備份碼，或選擇常用備份檔（.json）。',
     };
   }
 
@@ -422,17 +571,72 @@ export function parseDictionaryBackupCode(rawInput: string): BackupParseResult {
   return { ok: true, dict, summary: summarizeDictionary(dict) };
 }
 
+/**
+ * 非同步解析備份碼：同時支援高壓縮短備份碼（OPS-DICT-V2:...）、舊版 V1 與 JSON 備份檔
+ */
+export async function parseDictionaryBackupCodeAsync(rawInput: string): Promise<BackupParseResult> {
+  const cleaned = rawInput.replace(/[\u200B-\u200D\uFEFF\u2060]/g, '').replace(/\u00A0/g, ' ').trim();
+  if (!cleaned) {
+    return { ok: false, error: '請先貼上備份碼，或選擇備份檔（.json）' };
+  }
+
+  const v2Match = cleaned.match(/OPS-DICT-V2\s*[:：]\s*([\s\S]*)/i);
+  if (!v2Match) {
+    return parseDictionaryBackupCode(cleaned);
+  }
+
+  const afterMarker = v2Match[1].trim();
+  if (!afterMarker) {
+    return { ok: false, error: '備份碼後面沒有內容，請重新複製完整備份碼。' };
+  }
+  if (/^[A-Za-z0-9+/\-_=\s]*(?:\.\.\.|…)/.test(afterMarker)) {
+    return {
+      ok: false,
+      error:
+        '備份碼尾端出現「…」，代表在 LINE 被折疊截斷了！請回到 LINE 點開訊息的「顯示全部」再複製，或改用「6 碼移轉短碼」。',
+    };
+  }
+  const tokenMatch = afterMarker.match(/^[A-Za-z0-9+/\-_=\s]+/);
+  if (!tokenMatch) {
+    return { ok: false, error: '壓縮備份碼格式不正確，請重新複製完整備份碼。' };
+  }
+  const compressedBytes = base64UrlToBytes(tokenMatch[0]);
+  if (!compressedBytes) {
+    return {
+      ok: false,
+      error: '壓縮備份碼長度不完整（可能複製時漏字），請重新完整複製，或改用「6 碼移轉短碼」。',
+    };
+  }
+  if (typeof DecompressionStream === 'undefined') {
+    return {
+      ok: false,
+      error: '此舊版瀏覽器不支援壓縮解碼，請改用「下載備份檔 (.json)」還原。',
+    };
+  }
+
+  try {
+    const ds = new DecompressionStream('deflate-raw');
+    const writer = ds.writable.getWriter();
+    const writePromise = writer.write(compressedBytes as unknown as BufferSource).then(() => writer.close());
+    const [buf] = await Promise.all([new Response(ds.readable).arrayBuffer(), writePromise]);
+    const jsonStr = new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(buf));
+    return parseDictionaryBackupCode(jsonStr);
+  } catch {
+    return {
+      ok: false,
+      error: '壓縮備份碼解碼失敗（可能複製時漏選尾端字元），請重新完整複製，或改用「6 碼移轉短碼」。',
+    };
+  }
+}
+
 export type RestoreResult =
   | { ok: true; mode: 'merge' | 'overwrite'; imported: DictionarySummary; after: DictionarySummary }
   | { ok: false; error: string };
 
-/**
- * 執行還原（支援「合併保留現有」或「完整覆蓋」），保留原清單順序並回傳明確筆數或錯誤原因
- */
-export function restorePersonalDictionary(rawInput: string, mode: 'merge' | 'overwrite' = 'merge'): RestoreResult {
-  const parsed = parseDictionaryBackupCode(rawInput);
-  if (!parsed.ok) return parsed;
-
+function applyParsedDictionaryRestore(
+  parsed: Extract<BackupParseResult, { ok: true }>,
+  mode: 'merge' | 'overwrite'
+): RestoreResult {
   const incoming = parsed.dict;
   let nextDict: PersonalDictionary;
 
@@ -545,6 +749,27 @@ export function restorePersonalDictionary(rawInput: string, mode: 'merge' | 'ove
 }
 
 /**
+ * 同步版還原（適用於 OPS-DICT-V1:... 與 JSON）
+ */
+export function restorePersonalDictionary(rawInput: string, mode: 'merge' | 'overwrite' = 'merge'): RestoreResult {
+  const parsed = parseDictionaryBackupCode(rawInput);
+  if (!parsed.ok) return parsed;
+  return applyParsedDictionaryRestore(parsed, mode);
+}
+
+/**
+ * 非同步版還原（同時支援 OPS-DICT-V2:... 高壓縮短碼、OPS-DICT-V1:... 與 JSON）
+ */
+export async function restorePersonalDictionaryAsync(
+  rawInput: string,
+  mode: 'merge' | 'overwrite' = 'merge'
+): Promise<RestoreResult> {
+  const parsed = await parseDictionaryBackupCodeAsync(rawInput);
+  if (!parsed.ok) return parsed;
+  return applyParsedDictionaryRestore(parsed, mode);
+}
+
+/**
  * 相容舊呼叫介面：從備份碼或純 JSON 還原／合併個人詞庫
  */
 export function importDictionaryBackupCode(code: string, merge = true): boolean {
@@ -563,6 +788,42 @@ export function upsertSavedItem(template: SavedItemTemplate): void {
   }
   dict.savedItems = list;
   savePersonalDictionary(dict);
+}
+
+/** ⭐ 常用行程：批次貼上匯入（同名更新、新名稱依序加入，保留貼上順序，完全不寫入工管表） */
+export function importSavedItems(templates: SavedItemTemplate[]): { added: number; updated: number } {
+  const dict = getPersonalDictionary();
+  const existing = dict.savedItems ? [...dict.savedItems] : [];
+  let added = 0;
+  let updated = 0;
+  const fresh: SavedItemTemplate[] = [];
+
+  for (const tpl of templates) {
+    const cleanName = (tpl.name || tpl.item?.title || '').trim();
+    if (!cleanName) continue;
+    const normalized: SavedItemTemplate = {
+      ...tpl,
+      name: cleanName,
+      item: { ...tpl.item, title: tpl.item?.title || cleanName },
+    };
+    const idx = existing.findIndex((t) => t.name === cleanName);
+    if (idx >= 0) {
+      existing[idx] = { ...normalized, id: existing[idx].id };
+      updated += 1;
+    } else {
+      const fIdx = fresh.findIndex((t) => t.name === cleanName);
+      if (fIdx >= 0) {
+        fresh[fIdx] = { ...normalized, id: fresh[fIdx].id };
+      } else {
+        fresh.push(normalized);
+        added += 1;
+      }
+    }
+  }
+
+  dict.savedItems = [...fresh, ...existing];
+  savePersonalDictionary(dict);
+  return { added, updated };
 }
 
 export function removeSavedItem(id: string): void {
