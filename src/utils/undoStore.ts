@@ -1,4 +1,5 @@
 import type { ScheduleItem } from '../types/schedule';
+import { stripDuplicateLeadingTime } from './lineFormatter';
 
 export interface DeletedScheduleBatch {
   id: string;
@@ -10,19 +11,31 @@ export interface DeletedScheduleBatch {
 
 const STORAGE_KEY = 'daily_ops_deleted_schedule_undo_v1';
 const MAX_BATCHES = 15;
+const UNDO_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const listeners = new Set<() => void>();
 
 function emit(): void {
   listeners.forEach((cb) => cb());
 }
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === STORAGE_KEY) emit();
+  });
+}
+
 function readStack(): DeletedScheduleBatch[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = window.sessionStorage.getItem(STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(STORAGE_KEY) || window.sessionStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as DeletedScheduleBatch[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    const cutoff = Date.now() - UNDO_TTL_MS;
+    return (parsed as DeletedScheduleBatch[]).filter(
+      (b) => b && Array.isArray(b.items) && (!b.deletedAt || b.deletedAt >= cutoff)
+    );
   } catch {
     return [];
   }
@@ -30,10 +43,16 @@ function readStack(): DeletedScheduleBatch[] {
 
 function writeStack(stack: DeletedScheduleBatch[]): void {
   if (typeof window === 'undefined') return;
+  const serialized = JSON.stringify(stack.slice(0, MAX_BATCHES));
   try {
-    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(stack.slice(0, MAX_BATCHES)));
+    window.localStorage.setItem(STORAGE_KEY, serialized);
+    window.sessionStorage.removeItem(STORAGE_KEY);
   } catch {
-    /* ignore quota errors */
+    try {
+      window.sessionStorage.setItem(STORAGE_KEY, serialized);
+    } catch {
+      /* ignore quota errors */
+    }
   }
   emit();
 }
@@ -47,7 +66,7 @@ export function pushDeletedScheduleBatch(date: string, items: ScheduleItem[]): v
   const cloned = JSON.parse(JSON.stringify(items)) as ScheduleItem[];
   const names = cloned
     .slice(0, 2)
-    .map((it) => (it.title || '未填名稱').trim())
+    .map((it) => stripDuplicateLeadingTime(it.title, it.startTime, it.endTime) || (it.title || '未填名稱').trim())
     .join('、');
   const label =
     cloned.length <= 2 ? names : `${names} 等 ${cloned.length} 筆`;

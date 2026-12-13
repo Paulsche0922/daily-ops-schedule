@@ -72,14 +72,18 @@ export interface DictUndoEntry {
 
 const DICT_UNDO_KEY = 'daily_ops_dict_undo_v1';
 const MAX_DICT_UNDO = 15;
+const DICT_UNDO_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function readDictUndoStack(): DictUndoEntry[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = window.sessionStorage.getItem(DICT_UNDO_KEY);
+    const raw =
+      window.localStorage.getItem(DICT_UNDO_KEY) || window.sessionStorage.getItem(DICT_UNDO_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as DictUndoEntry[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    const cutoff = Date.now() - DICT_UNDO_TTL_MS;
+    return (parsed as DictUndoEntry[]).filter((e) => e && (!e.deletedAt || e.deletedAt >= cutoff));
   } catch {
     return [];
   }
@@ -87,10 +91,16 @@ function readDictUndoStack(): DictUndoEntry[] {
 
 function writeDictUndoStack(stack: DictUndoEntry[]): void {
   if (typeof window === 'undefined') return;
+  const serialized = JSON.stringify(stack.slice(0, MAX_DICT_UNDO));
   try {
-    window.sessionStorage.setItem(DICT_UNDO_KEY, JSON.stringify(stack.slice(0, MAX_DICT_UNDO)));
+    window.localStorage.setItem(DICT_UNDO_KEY, serialized);
+    window.sessionStorage.removeItem(DICT_UNDO_KEY);
   } catch {
-    /* ignore quota errors */
+    try {
+      window.sessionStorage.setItem(DICT_UNDO_KEY, serialized);
+    } catch {
+      /* ignore quota errors */
+    }
   }
 }
 
@@ -732,12 +742,15 @@ function applyParsedDictionaryRestore(
   mode: 'merge' | 'overwrite'
 ): RestoreResult {
   const incoming = parsed.dict;
+  const current = getPersonalDictionary();
   let nextDict: PersonalDictionary;
 
   if (mode === 'overwrite') {
+    if (summarizeDictionary(current).total > 0) {
+      recordDictUndo('覆蓋還原前的本機常用資料', current);
+    }
     nextDict = incoming;
   } else {
-    const current = getPersonalDictionary();
 
     // 1. 個人名單（保留備份順序，同名以備份補齊／更新，並保留新手機既有其他人員）
     const curPeopleMap = new Map(current.people.map((p) => [p.rankName, p]));
@@ -927,6 +940,26 @@ export function removeSavedItem(id: string): void {
   recordDictUndo(`常用行程「${target.name}」`, dict);
   dict.savedItems = (dict.savedItems || []).filter((t) => t.id !== id);
   savePersonalDictionary(dict);
+}
+
+export function removeSavedItems(ids: string[]): number {
+  if (!ids.length) return 0;
+  const idSet = new Set(ids);
+  const dict = getPersonalDictionary();
+  const targets = (dict.savedItems || []).filter((t) => idSet.has(t.id));
+  if (targets.length === 0) return 0;
+  const names = targets
+    .slice(0, 2)
+    .map((t) => t.name)
+    .join('、');
+  const label =
+    targets.length === 1
+      ? `常用行程「${targets[0].name}」`
+      : `常用行程（${names}${targets.length > 2 ? ` 等 ${targets.length} 筆` : ''}）`;
+  recordDictUndo(label, dict);
+  dict.savedItems = (dict.savedItems || []).filter((t) => !idSet.has(t.id));
+  savePersonalDictionary(dict);
+  return targets.length;
 }
 
 /** 將多行文字拆成清單：一行一個、去前後空白、去空行、去重複（保留原順序） */
@@ -1308,6 +1341,8 @@ export function movePersonToGroup(rankName: string): void {
   const clean = rankName.trim();
   if (!clean) return;
   const dict = getPersonalDictionary();
+  if (!dict.people.some((p) => p.rankName === clean)) return;
+  recordDictUndo(`將「${clean}」移至團體／公差`, dict);
   const people = dict.people.filter((p) => p.rankName !== clean);
   const groups = cleanUnique([clean, ...(dict.groups || [])]);
   const quick = { ...(dict.quick || {}) };

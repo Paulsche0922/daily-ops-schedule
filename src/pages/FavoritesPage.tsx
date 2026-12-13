@@ -56,6 +56,7 @@ import {
   removeLegacyDefaults,
   removePersonFromDict,
   removeSavedItem,
+  removeSavedItems,
   removeSpot,
   removeVehicleFromDict,
   restorePersonalDictionaryAsync,
@@ -99,6 +100,7 @@ function PasteBox<T>({
   required,
   ruleNote,
   example,
+  placeholder,
   parse,
   renderRow,
   onSave,
@@ -109,6 +111,7 @@ function PasteBox<T>({
   required: string;
   ruleNote: string;
   example: string;
+  placeholder?: string;
   parse: (text: string) => PasteResult<T>;
   renderRow: (row: T) => React.ReactNode;
   onSave: (rows: T[]) => string;
@@ -203,7 +206,7 @@ function PasteBox<T>({
         }}
         aria-describedby={`${id}-hint ${id}-status`}
         spellCheck={false}
-        placeholder={`一行一筆，照格式「${formatRule}」貼上或輸入…`}
+        placeholder={placeholder || `一行一筆，照格式「${formatRule}」貼上或輸入…`}
         className="min-h-[120px] w-full rounded-xl border border-slate-400 bg-white p-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400"
       />
       <div className="flex flex-wrap gap-2">
@@ -375,20 +378,13 @@ const Empty: React.FC<{ text: string }> = ({ text }) => (
 );
 
 const SAVED_ITEM_LINE_EXAMPLE = [
-  '📋0600 晨間起床',
-  '',
-  '📋0750-0820 體重與專案檢測📍甲營區－醫務室',
+  '📋0750-0820 體重與專案檢測📍醫務室辦公室',
   '🎖主持長官：少校張大明',
   '👤承辦人：甲單位 中尉王小明',
   '👥與會人員：A1、A2、A3組人員',
-  '🎒攜帶物品：錄影器與腳架*1組',
+  '🎒攜帶物品：攜帶錄影器與腳架*1',
   '',
-  '📋1310-1710 運送物資📍某某市火車站',
-  '👤承辦人：乙單位 上士李大華',
-  '🚗派車：中戰1',
-  '　▫️🚗AB-1234（中戰）｜甲單位｜車長：上士李大華｜駕駛：下士陳小強',
-  '　　🚩集合點：甲營區－中山室 ➡️ 某某市火車站',
-  '📝請提前10分鐘集結',
+  '📋0600 部隊起床',
 ].join('\n');
 
 function templateToEditableItem(tpl: SavedItemTemplate): ScheduleItem {
@@ -609,6 +605,30 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
     window.setTimeout(() => setMsg(''), 2600);
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        const el = e.target as HTMLElement | null;
+        if (
+          el &&
+          (el.tagName === 'INPUT' ||
+            el.tagName === 'TEXTAREA' ||
+            el.tagName === 'SELECT' ||
+            el.isContentEditable)
+        ) {
+          return;
+        }
+        if (getDictUndoCount() > 0) {
+          e.preventDefault();
+          const restored = undoLastDictDelete();
+          if (restored) flash(`✅ 已回復${restored.label}`);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const areas = getAreas(dict);
   const carry = getCarryCatalog(dict);
   const units = getUnitOptions(dict);
@@ -823,55 +843,59 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
 
   return (
     <div className="space-y-3 pb-28 md:pb-10">
-      {picking && (
-        <section
-          aria-label="挑選常用行程"
-          className="sticky top-[3.6rem] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 shadow-card"
-        >
-          <p className="text-sm font-extrabold text-amber-950">
-            勾選要排入的常用行程（可單選或多選），按「直接上行程」即可依時間一次排入工管表！
-          </p>
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white"
-          >
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            {pickFor === 'add' ? '返回新增頁' : '返回工管表'}
-          </button>
-        </section>
-      )}
-      {latestUndo && (
-        <div
-          role="region"
-          aria-label="回復剛刪除常用資料"
-          className="sticky top-[3.6rem] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 text-amber-950 shadow-card"
-        >
-          <p className="text-sm font-extrabold">
-            ↩ 已刪除{latestUndo.label}
-            {undoCount > 1 && <span className="ml-1 text-xs font-bold text-amber-800">（可連續回復 {undoCount} 步）</span>}
-          </p>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                const restored = undoLastDictDelete();
-                if (restored) flash(`✅ 已回復${restored.label}`);
-              }}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-extrabold text-white hover:bg-slate-800"
+      {(picking || latestUndo) && (
+        <div className="sticky top-[3.6rem] z-20 space-y-2">
+          {picking && (
+            <section
+              aria-label="挑選常用行程"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 shadow-card"
             >
-              <Undo2 className="h-4 w-4" aria-hidden="true" />
-              回復刪除
-            </button>
-            <button
-              type="button"
-              onClick={() => dismissLatestDictUndo()}
-              aria-label="關閉回復提示"
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+              <p className="text-sm font-extrabold text-amber-950">
+                勾選要排入的常用行程（可單選或多選），按「直接上行程」即可依時間一次排入工管表！
+              </p>
+              <button
+                type="button"
+                onClick={onBack}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white"
+              >
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                {pickFor === 'add' ? '返回新增頁' : '返回工管表'}
+              </button>
+            </section>
+          )}
+          {latestUndo && (
+            <div
+              role="region"
+              aria-label="回復剛刪除常用資料"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 text-amber-950 shadow-card"
             >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
+              <p className="text-sm font-extrabold">
+                ↩ 已刪除{latestUndo.label}
+                {undoCount > 1 && <span className="ml-1 text-xs font-bold text-amber-800">（可連續回復 {undoCount} 步）</span>}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const restored = undoLastDictDelete();
+                    if (restored) flash(`✅ 已回復${restored.label}`);
+                  }}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-extrabold text-white hover:bg-slate-800"
+                >
+                  <Undo2 className="h-4 w-4" aria-hidden="true" />
+                  回復刪除
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dismissLatestDictUndo()}
+                  aria-label="關閉回復提示"
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
@@ -1240,8 +1264,9 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
                 label="常用行程（直接用 LINE 一鍵複製簡訊格式，可一次貼多筆）"
                 formatRule="📋起訖時間 行程名稱📍地點（與 LINE 一鍵複製簡訊同格式）"
                 required="行程或會議名稱"
-                ruleNote="直接貼上 LINE 行程文字即可（會議開頭可用 📌、時間未定可寫「時間待定」；底下可接 🎖主持長官、👤承辦人、👥與會人員、🎒攜帶物品、🚗派車、📝備註，沒用到的欄位整行省略）"
+                ruleNote="直接貼上 LINE 一鍵複製簡訊文字即可（會議開頭可用 📌、時間未定可寫「時間待定」；底下可接 🎖主持長官、👤承辦人、👥與會人員、🎒攜帶物品、🚗派車、📝備註，沒用到的欄位整行省略）"
                 example={SAVED_ITEM_LINE_EXAMPLE}
+                placeholder={'直接貼上 LINE 一鍵複製簡訊格式（可一次貼多筆，空行或下一筆 📋／📌 自動分段）…'}
                 parse={(t) => parseSavedItemsPaste(t, dict)}
                 renderRow={(tpl) => {
                   const k = tpl.item.kind ?? 'task';
@@ -1353,16 +1378,33 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
                           <span className="text-sm font-extrabold text-emerald-950">
                             已選 {selectedTplIds.size} 筆 → 排上 {dayjs(scheduleDate).format('MM/DD(dd)')} 工管表
                           </span>
-                          <button
-                            type="button"
-                            disabled={schedulingBatch}
-                            onClick={handleBatchScheduleToDate}
-                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
-                          >
-                            {schedulingBatch
-                              ? '上表中…'
-                              : `🚀 將所選 ${selectedTplIds.size} 筆直接上行程`}
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={schedulingBatch}
+                              onClick={handleBatchScheduleToDate}
+                              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              {schedulingBatch
+                                ? '上表中…'
+                                : `🚀 將所選 ${selectedTplIds.size} 筆直接上行程`}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={schedulingBatch}
+                              onClick={() => {
+                                const removed = removeSavedItems(Array.from(selectedTplIds));
+                                setSelectedTplIds(new Set());
+                                if (removed > 0) {
+                                  flash(`🗑 已刪除 ${removed} 筆常用行程（誤刪可點上方「回復刪除」復原）`);
+                                }
+                              }}
+                              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 text-sm font-bold text-red-700 hover:bg-red-50 disabled:opacity-50"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                              刪除所選
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>

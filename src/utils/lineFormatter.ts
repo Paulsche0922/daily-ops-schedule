@@ -93,7 +93,7 @@ function formatVehicleSummary(vehicles: { vehicleType?: string }[]): string {
 }
 
 /**
- * 若行程標題開頭已重複包含該筆自身的起訖時間（例：標題誤存成「0630-0700 部隊用餐」），
+ * 若行程標題開頭已重複包含圖示或起訖時間（例：標題誤存成「0630-0700 部隊用餐」、「0630-0700部隊用餐」、「📋0630-0700 部隊用餐」），
  * 自動去除重複的前綴時間，避免輸出成「📋0630-0700 0630-0700 部隊用餐」。
  */
 export function stripDuplicateLeadingTime(
@@ -101,7 +101,7 @@ export function stripDuplicateLeadingTime(
   startTime?: string,
   endTime?: string
 ): string {
-  let t = (rawTitle || '').trim();
+  let t = (rawTitle || '').trim().replace(/^(?:[📋📌]\s*)+/u, '').trim();
   if (!t) return '';
   if (!startTime || !/^\d{4}$/.test(startTime)) {
     const strippedTbd = t.replace(/^(?:時間待定|待定|時間待確認|待確認)\s+/, '').trim();
@@ -110,16 +110,15 @@ export function stripDuplicateLeadingTime(
   const sh = startTime.slice(0, 2);
   const sm = startTime.slice(2);
   const startPat = `(?:${startTime}|${Number(sh)}[:：]${sm}|${sh}[:：]${sm})`;
-  let fullPat = startPat;
-  if (endTime && /^\d{4}$/.test(endTime)) {
-    const eh = endTime.slice(0, 2);
-    const em = endTime.slice(2);
-    const endPat = `(?:${endTime}|${Number(eh)}[:：]${em}|${eh}[:：]${em})`;
-    fullPat = `${startPat}(?:\\s*[-－—–~～至到]\\s*${endPat})?`;
-  }
-  const re = new RegExp(`^${fullPat}\\s+`);
+  const anyEndPat = `(?:\\d{4}|\\d{1,2}[:：]\\d{2})`;
+  const endPat =
+    endTime && /^\d{4}$/.test(endTime)
+      ? `(?:${endTime}|${Number(endTime.slice(0, 2))}[:：]${endTime.slice(2)}|${endTime.slice(0, 2)}[:：]${endTime.slice(2)}|${anyEndPat})`
+      : anyEndPat;
+  const fullPat = `${startPat}(?:\\s*[-－—–~～至到]\\s*${endPat})?`;
+  const re = new RegExp(`^${fullPat}(?:\\s+|(?=[^\\d:：\\-－—–~～至到]))`);
   while (re.test(t)) {
-    const next = t.replace(re, '').trim();
+    const next = t.replace(re, '').replace(/^(?:[📋📌]\s*)+/u, '').trim();
     if (!next) break;
     t = next;
   }
@@ -128,22 +127,22 @@ export function stripDuplicateLeadingTime(
 
 /**
  * 單筆行程轉 LINE 標準純文字
- * 第一行：圖示＋時間 標題📍地點（無項次編號）
+ * 第一行：圖示＋時間 標題📍地點（不列 1. 2. 3. 項次編號）
  * 後續：主持長官、承辦人、與會人員、攜帶物品、派車（依車型計數）、📝備註
  * 未填或只有「無」的欄位整行省略；不輸出持續時間
  */
 export function formatSingleItemToLine(
   item: ScheduleItem,
-  options: LineFormatOptions = { style: 'detailed', includePhone: false, compact: false },
-  index?: number
+  options: LineFormatOptions = { style: 'detailed', includePhone: false, compact: false }
 ): string {
   if (item.rawTextOverride && item.rawTextOverride.trim()) {
-    return item.rawTextOverride.trim();
+    return item.rawTextOverride
+      .trim()
+      .replace(/^\d{1,2}\s*[.、．)）]\s*/, '');
   }
 
   const u = toUnified(item);
   const lines: string[] = [];
-  const num = typeof index === 'number' ? `${index}. ` : '';
   const icon = KIND_META[u.kind].icon;
   const cleanedTitle = stripDuplicateLeadingTime(item.title, item.startTime, u.endTime);
   const displayTitle = cleanedTitle || item.title.trim() || '（未填名稱）';
@@ -157,7 +156,7 @@ export function formatSingleItemToLine(
   const listText = (arr: string[]) => arr.map((x) => x.trim()).filter(has).join('、');
 
   const locPart = has(locText) ? `📍${locText}` : '';
-  lines.push(`${num}${icon}${u.timeLabel} ${displayTitle}${locPart}`);
+  lines.push(`${icon}${u.timeLabel} ${displayTitle}${locPart}`);
   if (has(u.host)) lines.push(`🎖主持長官：${u.host.trim()}`);
 
   let convenor = u.convenorName.trim();
@@ -260,13 +259,15 @@ export function buildAmendmentBulletin(before: ScheduleItem, after: ScheduleItem
   const mmdd = dayjs(after.date).format('MM/DD');
   const oldTime = before.endTime ? `${before.startTime}-${before.endTime}` : before.startTime || '待定';
   const newTime = after.endTime ? `${after.startTime}-${after.endTime}` : after.startTime || '待定';
+  const beforeTitle = stripDuplicateLeadingTime(before.title, before.startTime, before.endTime) || before.title;
+  const afterTitle = stripDuplicateLeadingTime(after.title, after.startTime, after.endTime) || after.title;
 
   const diffs: string[] = [];
   if (oldTime !== newTime) {
     diffs.push(`時間改為 ${newTime}`);
   }
-  if (before.title !== after.title) {
-    diffs.push(`名稱調整為「${after.title}」`);
+  if (beforeTitle !== afterTitle) {
+    diffs.push(`名稱調整為「${afterTitle}」`);
   }
   const oldLoc = formatLocationsSmart(before.locations, '、');
   const newLoc = formatLocationsSmart(after.locations, '、');
@@ -286,8 +287,8 @@ export function buildAmendmentBulletin(before: ScheduleItem, after: ScheduleItem
     diffs.push(`派車異動為 ${newPlates}`);
   }
   if (diffs.length === 0) {
-    diffs.push(`${newTime}「${after.title}」內容與人員配置更新`);
+    diffs.push(`${newTime}「${afterTitle}」內容與人員配置更新`);
   }
 
-  return `⚠️【${mmdd} 工管表異動通報】原 ${oldTime}「${before.title}」➡️ 異動為：${diffs.join('；')}，請相關單位與人員配合辦理。`;
+  return `⚠️【${mmdd} 工管表異動通報】原 ${oldTime}「${beforeTitle}」➡️ 異動為：${diffs.join('；')}，請相關單位與人員配合辦理。`;
 }

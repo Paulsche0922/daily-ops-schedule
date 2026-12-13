@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, ClipboardPaste, Copy, Shield } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronUp, ClipboardPaste, Copy, Pencil, Shield, Trash2, Undo2, X } from 'lucide-react';
 import type { DailyScheduleDoc } from '../types/schedule';
 import { copyText } from '../utils/clipboard';
 import { parseRosterText, rosterTextOf } from '../utils/rosterParser';
@@ -7,9 +7,57 @@ import { parseRosterText, rosterTextOf } from '../utils/rosterParser';
 const btn =
   'inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-4 text-sm font-bold';
 const PREVIEW_LINES = 4;
+const ROSTER_UNDO_KEY = 'daily_ops_roster_undo_v1';
+
+interface RosterUndoSnapshot {
+  date: string;
+  rosterText?: string;
+  dutyRoster: DailyScheduleDoc['dutyRoster'];
+  commandPostRoster: DailyScheduleDoc['commandPostRoster'];
+  deletedAt: number;
+}
+
+function readRosterUndo(date: string): RosterUndoSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw =
+      window.localStorage.getItem(ROSTER_UNDO_KEY) || window.sessionStorage.getItem(ROSTER_UNDO_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, RosterUndoSnapshot>;
+    const entry = map?.[date];
+    if (!entry) return null;
+    if (entry.deletedAt && Date.now() - entry.deletedAt > 7 * 24 * 60 * 60 * 1000) return null;
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function writeRosterUndo(date: string, snapshot: RosterUndoSnapshot | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw =
+      window.localStorage.getItem(ROSTER_UNDO_KEY) || window.sessionStorage.getItem(ROSTER_UNDO_KEY);
+    const map: Record<string, RosterUndoSnapshot> = raw ? (JSON.parse(raw) as Record<string, RosterUndoSnapshot>) : {};
+    if (snapshot) {
+      map[date] = snapshot;
+    } else {
+      delete map[date];
+    }
+    const serialized = JSON.stringify(map);
+    try {
+      window.localStorage.setItem(ROSTER_UNDO_KEY, serialized);
+      window.sessionStorage.removeItem(ROSTER_UNDO_KEY);
+    } catch {
+      window.sessionStorage.setItem(ROSTER_UNDO_KEY, serialized);
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+}
 
 /**
- * 🛡 留職編組：貼上別人整理好的訊息 → 自動判定整理 → 一鍵複製／看全文
+ * 🛡 留職編組：貼上別人整理好的訊息 → 自動判定整理 → 一鍵複製／看全文（支援清除與一鍵回復）
  */
 export const RosterPanel: React.FC<{
   doc: DailyScheduleDoc;
@@ -21,6 +69,12 @@ export const RosterPanel: React.FC<{
   const [showAll, setShowAll] = useState(false);
   const [msg, setMsg] = useState('');
   const [saving, setSaving] = useState(false);
+  const [undoSnap, setUndoSnap] = useState<RosterUndoSnapshot | null>(() => readRosterUndo(doc.date));
+
+  useEffect(() => {
+    setUndoSnap(readRosterUndo(doc.date));
+    setEditing(false);
+  }, [doc.date]);
 
   const fullText = rosterTextOf(doc);
   const lines = fullText ? fullText.split('\n') : [];
@@ -32,11 +86,12 @@ export const RosterPanel: React.FC<{
     window.setTimeout(() => setMsg(''), 2600);
   };
 
-  const startPaste = (prefill: string) => {
+  const openEditor = (prefill: string) => {
     setDraft(prefill);
     setEditing(true);
     setOpen(true);
   };
+
   const pasteFromClipboard = async () => {
     try {
       const clip = await navigator.clipboard?.readText?.();
@@ -47,9 +102,26 @@ export const RosterPanel: React.FC<{
     }
   };
 
+  const recordUndoIfNonEmpty = () => {
+    if (!fullText) return;
+    const snap: RosterUndoSnapshot = {
+      date: doc.date,
+      rosterText: doc.rosterText,
+      dutyRoster: JSON.parse(JSON.stringify(doc.dutyRoster || {})),
+      commandPostRoster: JSON.parse(JSON.stringify(doc.commandPostRoster || {})),
+      deletedAt: Date.now(),
+    };
+    writeRosterUndo(doc.date, snap);
+    setUndoSnap(snap);
+  };
+
   const save = async () => {
     setSaving(true);
+    const isClearing = Boolean(fullText && !parsed.text);
     try {
+      if (isClearing) {
+        recordUndoIfNonEmpty();
+      }
       await onSave({
         ...doc,
         rosterText: parsed.text,
@@ -58,9 +130,49 @@ export const RosterPanel: React.FC<{
       });
       setEditing(false);
       setShowAll(true);
-      flash(parsed.text ? '✅ 留職編組已整理存檔' : '✅ 已清空留職編組');
+      flash(parsed.text ? '✅ 留職編組已整理存檔' : '🗑 已清除留職編組（誤刪可點「回復刪除」復原）');
     } catch {
       flash('❌ 存檔失敗，請再試一次');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleClearRoster = async () => {
+    if (!fullText || saving) return;
+    setSaving(true);
+    try {
+      recordUndoIfNonEmpty();
+      await onSave({
+        ...doc,
+        rosterText: '',
+        dutyRoster: { unitCommander: '', dutyOfficer: '' },
+        commandPostRoster: { commander: '', seniorOfficer: '', controller: '' },
+      });
+      setEditing(false);
+      flash('🗑 已清除留職編組（誤刪可點「回復刪除」復原）');
+    } catch {
+      flash('❌ 清除失敗，請再試一次');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUndoRoster = async () => {
+    if (!undoSnap || saving) return;
+    setSaving(true);
+    try {
+      await onSave({
+        ...doc,
+        rosterText: undoSnap.rosterText || '',
+        dutyRoster: undoSnap.dutyRoster,
+        commandPostRoster: undoSnap.commandPostRoster,
+      });
+      writeRosterUndo(doc.date, null);
+      setUndoSnap(null);
+      flash('✅ 已回復剛刪除的留職編組');
+    } catch {
+      flash('❌ 回復失敗，請再試一次');
     } finally {
       setSaving(false);
     }
@@ -84,13 +196,45 @@ export const RosterPanel: React.FC<{
 
       {open && (
         <div className="space-y-3 border-t border-slate-100 p-4 text-sm">
+          {undoSnap && (
+            <div
+              role="region"
+              aria-label="回復剛清除的留職編組"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-amber-400 bg-amber-50 p-2.5 text-amber-950 print:hidden"
+            >
+              <span className="text-sm font-extrabold">↩ 已清除本日留職編組</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleUndoRoster()}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  回復刪除
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    writeRosterUndo(doc.date, null);
+                    setUndoSnap(null);
+                  }}
+                  aria-label="關閉留職編組回復提示"
+                  className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {editing ? (
             <>
               <label htmlFor="roster-paste" className="block text-sm font-extrabold text-slate-900">
-                貼上別人整理好的留職編組訊息
+                貼上或編輯留職編組訊息
               </label>
               <p id="roster-paste-hint" className="text-xs text-slate-600">
-                整段貼上即可（含整份工管表也行），網頁會自動找出分組與「職稱：姓名」，整理成統一格式。認不出的行會原樣保留，不會亂猜。
+                按「從剪貼簿貼上」可直接取代內容（含整份工管表也行），網頁會自動整理「職稱：姓名」為統一格式；認不出的行會原樣保留。
               </p>
               <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={pasteFromClipboard} className={`${btn} border-2 border-emerald-600 text-emerald-800 hover:bg-emerald-50`}>
@@ -122,7 +266,7 @@ export const RosterPanel: React.FC<{
                 {parsed.text ? (
                   <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-slate-900">{parsed.text}</pre>
                 ) : (
-                  <p className="text-sm text-slate-500">（尚無內容；存檔會清空本日留職編組）</p>
+                  <p className="text-sm text-slate-500">（尚無內容；存檔會清空本日留職編組，清空後仍可按回復刪除救回）</p>
                 )}
                 {parsed.unrecognized.length > 0 && (
                   <p className="mt-2 text-xs font-bold text-amber-800">
@@ -174,13 +318,23 @@ export const RosterPanel: React.FC<{
                     一鍵複製
                   </button>
                 )}
-                <button type="button" onClick={() => startPaste('')} className={`${btn} bg-emerald-600 text-white hover:bg-emerald-700`}>
-                  <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
-                  {fullText ? '貼上新訊息（取代）' : '貼上訊息'}
+                <button
+                  type="button"
+                  onClick={() => openEditor(fullText)}
+                  className={`${btn} bg-emerald-600 text-white hover:bg-emerald-700`}
+                >
+                  {fullText ? <Pencil className="h-4 w-4" aria-hidden="true" /> : <ClipboardPaste className="h-4 w-4" aria-hidden="true" />}
+                  {fullText ? '編輯／貼上更新' : '貼上訊息'}
                 </button>
                 {fullText && (
-                  <button type="button" onClick={() => startPaste(fullText)} className={`${btn} border border-slate-300 text-slate-700`}>
-                    ✏️ 修改
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleClearRoster()}
+                    className={`${btn} border border-red-200 bg-white text-red-700 hover:bg-red-50 disabled:opacity-50`}
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    清除
                   </button>
                 )}
               </div>

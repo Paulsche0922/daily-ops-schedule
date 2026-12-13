@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronUp, Phone, Plus, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronUp, Phone, Plus, Trash2, Undo2, X } from 'lucide-react';
 import {
   getAllPlaces,
   getAreas,
@@ -627,9 +627,10 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   const [carryQty, setCarryQty] = useState('');
   const [carryErr, setCarryErr] = useState('');
   const [carryPending, setCarryPending] = useState<{ name: string; qty: string } | null>(null);
-  // 派車：選「＋新車」的車輛、略過存檔的車號
+  // 派車：選「＋新車」的車輛、略過存檔的車號、剛移除可回復的車輛
   const [manualVeh, setManualVeh] = useState<string[]>([]);
   const [vehSkip, setVehSkip] = useState<string[]>([]);
+  const [removedVehicles, setRemovedVehicles] = useState<{ index: number; vehicle: VehicleEntry }[]>([]);
 
   const [showPreview, setShowPreview] = useState(true);
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
@@ -1366,6 +1367,43 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           </div>
         </fieldset>
 
+        {removedVehicles.length > 0 && (
+          <div
+            role="region"
+            aria-label="回復剛移除的車輛"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-amber-400 bg-amber-50 p-2.5 text-amber-950"
+          >
+            <span className="text-xs font-extrabold sm:text-sm">
+              ↩ 已移除車輛「{removedVehicles[0].vehicle.plate.trim() || '未選車號'}」
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const [latest, ...rest] = removedVehicles;
+                  setRemovedVehicles(rest);
+                  const nextList = [...vehicles];
+                  const insertAt = Math.min(Math.max(0, latest.index), nextList.length);
+                  nextList.splice(insertAt, 0, latest.vehicle);
+                  onChange({ ...withVehicles(value, nextList), needVehicle: true });
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg bg-slate-900 px-3 text-xs font-extrabold text-white hover:bg-slate-800"
+              >
+                <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                回復移除
+              </button>
+              <button
+                type="button"
+                onClick={() => setRemovedVehicles((prev) => prev.slice(1))}
+                aria-label="關閉車輛回復提示"
+                className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {value.needVehicle && (
           <div className="space-y-2.5">
             {dict.vehicles.length === 0 && (
@@ -1390,7 +1428,10 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                     <span className="text-sm font-extrabold text-slate-800">第 {idx + 1} 台車</span>
                     <button
                       type="button"
-                      onClick={() => setVehicleList(vehicles.filter((_, i) => i !== idx))}
+                      onClick={() => {
+                        setRemovedVehicles((prev) => [{ index: idx, vehicle: { ...v } }, ...prev]);
+                        setVehicleList(vehicles.filter((_, i) => i !== idx));
+                      }}
                       className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 text-sm font-bold text-red-700 hover:bg-red-50"
                     >
                       <Trash2 className="h-4 w-4" aria-hidden="true" />

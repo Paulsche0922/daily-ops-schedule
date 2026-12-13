@@ -465,8 +465,8 @@ function parseVehicleLine(text: string, idSeed: number): VehicleEntry | null {
     const second = segs[1] || '';
     if (second && !/車長|駕駛|集結|前往/.test(second) && second.length <= 12) unit = second;
   }
-  const cmd = text.match(/車長[：:\s]*([^｜|，,、\s]+)/)?.[1] || '';
-  const drv = text.match(/駕駛[：:\s]*([^｜|，,、\s]+)/)?.[1] || '';
+  const cmd = text.match(/車長[：:\s]*([^｜|，,、]+)/)?.[1]?.trim() || '';
+  const drv = text.match(/駕駛[：:\s]*([^｜|，,、]+)/)?.[1]?.trim() || '';
   // 車型：我們輸出的「車號（車型）」
   const after = text.slice((pm.index ?? 0) + pm[0].length);
   const vehicleType = after.match(/^\s*[（(]([^）)]{1,12})[）)]/)?.[1]?.trim() || '';
@@ -477,8 +477,8 @@ function parseVehicleLine(text: string, idSeed: number): VehicleEntry | null {
     purpose: '',
     custodianUnit: unit,
     operatingUnit: unit,
-    commander: cmd.replace(/\(.*\)|（.*）/, ''),
-    driver: drv.replace(/\(.*\)|（.*）/, ''),
+    commander: cmd.replace(/\s*(?:\(.*\)|（.*）)\s*$/, '').trim(),
+    driver: drv.replace(/\s*(?:\(.*\)|（.*）)\s*$/, '').trim(),
     ...(vehicleType ? { vehicleType } : {}),
   };
 }
