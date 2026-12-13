@@ -64,7 +64,6 @@ export function App() {
           <FavoritesPage
             pickFor={favReturn}
             defaultTargetDate={boardDate}
-            onPicked={backFromFavorites}
             onBack={backFromFavorites}
             onBatchScheduled={(targetDate) => {
               clearStashedDrafts();

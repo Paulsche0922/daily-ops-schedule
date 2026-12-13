@@ -338,7 +338,7 @@ function splitSegments(line: string): Segment[] {
 // ───────────────────────── 行首判斷 ─────────────────────────
 const NUMBERING_RE =
   /^\s*(?:[\p{Extended_Pictographic}\u{FE0F}\s]*)(?:(\d{1,2})\s*[.、．)）](?!\d)|[（(]\s*(\d{1,2})\s*[)）]|([一二三四五六七八九十]{1,3})\s*[、.．]|([①-⑳]))\s*/u;
-const BULLET_RE = /^\s*(?:[-•●◆◇■□▪▫★☆✅✔︎➤➢►▶]|[\u{1F539}\u{1F538}\u{1F4CC}\u{1F4CB}\u{25AA}\u{25AB}\u{2B50}][\u{FE0F}]?)\s*/u;
+const BULLET_RE = /^\s*(?:[-•●◆◇■□▪▫★☆✅✔︎➤➢►▶]|[\u{1F539}\u{1F538}\u{25AA}\u{25AB}\u{2B50}][\u{FE0F}]?)\s*/u;
 
 const SKIP_LINE_RE =
   /^(?:共\s*\d+\s*項|━+|─+|—+|={3,}|-{3,}|\*{3,})|^━━.*━━$|^[-=]{2,}.*[-=]{2,}$/;
@@ -441,6 +441,13 @@ function parsePerson(text: string): { name: string; unit: string; phone: string 
       unit = u;
       t = t.slice(u.length).trim();
       break;
+    }
+  }
+  if (!unit) {
+    const spaceSplit = t.match(/^([^\s📞（(]{2,10})[\s　]+([^\s📞（(]{2,14})$/);
+    if (spaceSplit) {
+      unit = spaceSplit[1];
+      t = spaceSplit[2];
     }
   }
   return { name: cleanValue(t), unit, phone };
@@ -598,15 +605,45 @@ function applyHeaderText(d: Draft, text: string, baseDate: string) {
     t = (t.slice(0, dm.index) + t.slice(dm.index + dm.length)).replace(WEEKDAY_RE, ' ');
   }
   if (d.timeSource !== 'label') {
-    const tp = parseTimeText(t);
-    if (tp.ok || tp.raw) {
-      e.startTime = tp.ok ? tp.start : '';
-      e.endTime = tp.ok ? tp.end : '';
-      e.timeOk = tp.ok;
-      e.rawTime = tp.ok ? '' : tp.raw;
+    const tbdMatch = t.trim().match(/^(?:(時間待定|待定)|(時間待確認|待確認))(?:\s+|$)/);
+    if (tbdMatch) {
+      e.startTime = '';
+      e.endTime = '';
+      e.timeOk = false;
+      e.explicitTbd = Boolean(tbdMatch[1]);
+      e.rawTime = tbdMatch[2] || '';
       d.timeSource = 'header';
+      t = t.trim().slice(tbdMatch[0].length);
+    } else {
+      const tp = parseTimeText(t);
+      if (tp.ok || tp.raw) {
+        e.startTime = tp.ok ? tp.start : '';
+        e.endTime = tp.ok ? tp.end : '';
+        e.timeOk = tp.ok;
+        e.rawTime = tp.ok ? '' : tp.raw;
+        d.timeSource = 'header';
+      }
+      if (tp.consumed) {
+        t = t.slice(0, tp.consumed.index) + ' ' + t.slice(tp.consumed.index + tp.consumed.length);
+      }
+      // 若原文標題重複了兩次相同時間（例：「0630-0700 0630-0700 部隊用餐」），一併清除重複前綴
+      if (tp.ok && e.startTime) {
+        while (true) {
+          const dup = parseTimeText(t.trim());
+          if (
+            dup.ok &&
+            dup.consumed &&
+            dup.consumed.index === 0 &&
+            dup.start === e.startTime &&
+            (!dup.end || !e.endTime || dup.end === e.endTime)
+          ) {
+            t = t.trim().slice(dup.consumed.length);
+          } else {
+            break;
+          }
+        }
+      }
     }
-    if (tp.consumed) t = t.slice(0, tp.consumed.index) + ' ' + t.slice(tp.consumed.index + tp.consumed.length);
   }
   const title = t
     .replace(/^[\s:：,，、.。\-－~～]+|[\s:：,，、.。]+$/g, '')

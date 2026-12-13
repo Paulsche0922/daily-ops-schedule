@@ -17,6 +17,7 @@ import {
   Star,
   Trash2,
   Undo2,
+  X,
 } from 'lucide-react';
 import { ModalDialog } from '../components/ModalDialog';
 import { PasteImportModal } from '../components/PasteImportModal';
@@ -36,8 +37,16 @@ import {
 } from '../services/storageService';
 import type { DailyScheduleDoc, ScheduleItem } from '../types/schedule';
 import { copyText, downloadText, shareText } from '../utils/clipboard';
-import { setFavTargetDate, stashDraft, takeDraft, type FavReturn } from '../utils/favBridge';
-import { formatDailyScheduleToLine, formatLocationsSmart } from '../utils/lineFormatter';
+import { setFavTargetDate, type FavReturn } from '../utils/favBridge';
+import { formatDailyScheduleToLine, formatLocationsSmart, stripDuplicateLeadingTime } from '../utils/lineFormatter';
+import {
+  dismissDeletedScheduleBatch,
+  getDeletedScheduleBatches,
+  popDeletedScheduleBatch,
+  pushDeletedScheduleBatch,
+  subscribeScheduleUndo,
+  type DeletedScheduleBatch,
+} from '../utils/undoStore';
 import {
   clearTimeConfirmWarnings,
   computeEndTime,
@@ -95,6 +104,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const [selectedDeleteIds, setSelectedDeleteIds] = useState<Set<string>>(() => new Set());
   const [deleteModal, setDeleteModal] = useState<{ items: ScheduleItem[]; step: 1 | 2 } | null>(null);
   const [deletingItems, setDeletingItems] = useState(false);
+  const [undoBatches, setUndoBatches] = useState<DeletedScheduleBatch[]>(() => getDeletedScheduleBatches());
+  const [restoringUndo, setRestoringUndo] = useState(false);
   const selectAllDeleteRef = useRef<HTMLInputElement>(null);
   const step2CancelBtnRef = useRef<HTMLButtonElement>(null);
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -104,6 +115,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     onConfirm: () => void | Promise<void>;
   } | null>(null);
 
+  useEffect(() => subscribeScheduleUndo(() => setUndoBatches(getDeletedScheduleBatches())), []);
+
   const toggleExpand = useCallback((id: string) => {
     setExpandedIds((prev) => {
       const next = new Set(prev);
@@ -111,15 +124,6 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
       else next.add(id);
       return next;
     });
-  }, []);
-
-  // 從「常用儲存」帶入後回來：恢復原本編輯中的表單
-  useEffect(() => {
-    const d = takeDraft('board');
-    if (d) {
-      setEditorTitle(d.title || '✏️ 編輯行程');
-      setEditing(d.item);
-    }
   }, []);
 
   const applyDateChange = (d: string) => {
@@ -146,12 +150,15 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     applyDateChange(d);
   };
 
-
+  /** 快速日期列：左起只留昨天 1 格，讓「今日」固定排在第 2 格（靠中間偏左邊，不再偏右） */
   const stripDates = useMemo(() => {
     const arr: string[] = [];
-    for (let i = -3; i <= 7; i += 1) arr.push(dayjs(todayStr).add(i, 'day').format('YYYY-MM-DD'));
+    for (let i = -1; i <= 7; i += 1) arr.push(dayjs(todayStr).add(i, 'day').format('YYYY-MM-DD'));
+    if (selectedDate && !arr.includes(selectedDate)) {
+      arr.push(selectedDate);
+    }
     return arr;
-  }, [todayStr]);
+  }, [todayStr, selectedDate]);
 
   useEffect(
     () =>
@@ -194,18 +201,15 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     });
   }, [activeItems, kindFilter, keyword]);
 
-  const activeIndexMap = useMemo(() => new Map(activeItems.map((it, i) => [it.id, i + 1])), [activeItems]);
-
-  // 依時間分段並計算全日流水號
+  // 依時間分段
   const sections = useMemo(() => {
     return (['morning', 'afternoon', 'evening', 'tbd'] as DaySection[])
       .map((sec) => ({
         sec,
         list: visibleItems.filter((it) => sectionOf(it) === sec),
       }))
-      .filter((s) => s.list.length > 0)
-      .map((s) => ({ ...s, indexMap: activeIndexMap }));
-  }, [visibleItems, activeIndexMap]);
+      .filter((s) => s.list.length > 0);
+  }, [visibleItems]);
 
   const docForExport = dailyDoc || createDefaultScheduleDoc(selectedDate, 'open');
   const exportItems = kindFilter === 'all' && !keyword.trim() ? activeItems : visibleItems;
@@ -534,6 +538,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     setDeletingItems(true);
     try {
       await batchSaveDayItems(selectedDate, [], ids);
+      pushDeletedScheduleBatch(selectedDate, targets);
       setExpandedIds((prev) => {
         const next = new Set(prev);
         ids.forEach((id) => next.delete(id));
@@ -557,13 +562,32 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
       exitDeleteMode();
       flash(
         targets.length === 1
-          ? `🗑 已刪除「${targets[0].title}」`
-          : `🗑 已批次刪除 ${targets.length} 筆行程`
+          ? `🗑 已刪除「${targets[0].title}」（誤刪可點上方「回復刪除」復原）`
+          : `🗑 已批次刪除 ${targets.length} 筆行程（誤刪可點上方「回復刪除」復原）`
       );
     } catch {
       flash('❌ 刪除失敗，請檢查網路後再試一次');
     } finally {
       setDeletingItems(false);
+    }
+  };
+
+  const handleUndoScheduleDelete = async () => {
+    if (restoringUndo || undoBatches.length === 0) return;
+    const targetBatch = popDeletedScheduleBatch();
+    if (!targetBatch) return;
+    setRestoringUndo(true);
+    try {
+      await batchSaveDayItems(targetBatch.date, targetBatch.items);
+      if (targetBatch.date !== selectedDate) {
+        applyDateChange(targetBatch.date);
+      }
+      flash(`✅ 已回復 ${targetBatch.items.length} 筆剛刪除的行程`);
+    } catch {
+      pushDeletedScheduleBatch(targetBatch.date, targetBatch.items);
+      flash('❌ 回復失敗，請檢查網路後再按一次回復刪除');
+    } finally {
+      setRestoringUndo(false);
     }
   };
 
@@ -620,11 +644,13 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     { id: 'task', label: `📋 行程 ${activeItems.length - meetingCount}` },
   ];
 
+  const latestUndo = undoBatches[0] || null;
+
   return (
     <div className="space-y-3 pb-28 md:pb-10">
       {/* 日期列 */}
       <section className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-card print:border-0 print:shadow-none">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-start gap-2.5 sm:gap-4">
           <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">
             {dayjs(selectedDate).format('YYYY/MM/DD（dd）')} 工管表
           </h1>
@@ -633,7 +659,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
               <button
                 type="button"
                 onClick={() => onChangeDate(todayStr)}
-                className="min-h-[44px] rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm font-bold text-slate-700"
+                className="min-h-[44px] rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm font-bold text-slate-700 hover:bg-slate-100"
               >
                 回今日
               </button>
@@ -763,7 +789,42 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         )}
       </section>
 
-      {/* 篩選 */}
+      {/* 刪除後的回復列（迴車鍵／回復鍵）：誤刪單筆或多筆行程皆可一鍵復原 */}
+      {latestUndo && (
+        <div
+          role="region"
+          aria-label="回復剛刪除行程"
+          className="sticky top-[3.6rem] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 text-amber-950 shadow-card print:hidden"
+        >
+          <p className="min-w-0 flex-1 text-sm font-extrabold">
+            ↩ 已刪除 {dayjs(latestUndo.date).format('MM/DD')} 工管表 {latestUndo.items.length} 筆行程（{latestUndo.label}）
+            {undoBatches.length > 1 && (
+              <span className="ml-1 text-xs font-bold text-amber-800">（可連續回復 {undoBatches.length} 步）</span>
+            )}
+          </p>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={restoringUndo}
+              onClick={() => void handleUndoScheduleDelete()}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-extrabold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Undo2 className="h-4 w-4" aria-hidden="true" />
+              {restoringUndo ? '回復中…' : `回復刪除（${latestUndo.items.length} 筆）`}
+            </button>
+            <button
+              type="button"
+              onClick={() => dismissDeletedScheduleBatch(latestUndo.id)}
+              aria-label="關閉回復提示"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 篩選與操作列 */}
       <section className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-card print:hidden">
         <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="類型篩選">
           {filterBtns.map((b) => (
@@ -820,102 +881,82 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
           </button>
         </div>
         {activeItems.length > 0 && (
-          <div className="space-y-2 pt-0.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="min-w-0 flex-1 text-xs text-slate-500">
-                {deleteSelectMode
-                  ? '點選卡片左側勾選框或標題即可多選；按「刪除所選」後會連續確認 2 次行程才真正刪除。'
-                  : dragEnabled
-                    ? '按住左側 ⋮⋮ 拖曳可調順序或跨時段，也可點「展開」直接點選移到時段（按存檔生效）。'
-                    : '篩選或搜尋中無法拖曳，請切回「全部」並清除搜尋。'}
-              </p>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={toggleExpandAll}
-                  aria-expanded={allExpanded}
-                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-extrabold text-slate-700 hover:bg-slate-100"
-                >
-                  {allExpanded ? (
-                    <>
-                      <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                      全部收合
-                    </>
-                  ) : (
-                    <>
-                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                      全部展開
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleDeleteMode}
-                  aria-pressed={deleteSelectMode}
-                  className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border px-3 text-xs font-extrabold transition ${
-                    deleteSelectMode
-                      ? 'border-red-600 bg-red-600 text-white hover:bg-red-700'
-                      : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-                  }`}
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  {deleteSelectMode ? '結束刪除模式' : '刪除行程／多選刪除'}
-                </button>
-              </div>
-            </div>
-
-            {deleteSelectMode && (
-              <div
-                role="region"
-                aria-label="多選刪除工具列"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-red-300 bg-red-50 p-2.5"
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <p className="min-w-0 flex-1 text-xs text-slate-500">
+              {deleteSelectMode
+                ? '點選卡片左側勾選框或標題即可多選；刪除前會連續確認 2 次，刪後也可按「回復刪除」復原。'
+                : dragEnabled
+                  ? '按住左側 ⋮⋮ 拖曳可調順序或跨時段，也可點「展開」直接點選移到時段（按存檔生效）。'
+                  : '篩選或搜尋中無法拖曳，請切回「全部」並清除搜尋。'}
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={toggleExpandAll}
+                aria-expanded={allExpanded}
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-extrabold text-slate-700 hover:bg-slate-100"
               >
-                <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-extrabold text-red-950">
-                  <input
-                    ref={selectAllDeleteRef}
-                    type="checkbox"
-                    checked={allVisibleSelected}
-                    onChange={toggleSelectAllVisible}
-                    disabled={visibleItems.length === 0}
-                    className="h-5 w-5 cursor-pointer accent-red-600 disabled:cursor-not-allowed disabled:opacity-50"
-                  />
-                  <span>
-                    {kindFilter !== 'all' || keyword.trim() ? '全選目前篩選行程' : '全選本日行程'}（已勾選{' '}
-                    <strong className="text-red-700">{selectedItemsForDelete.length}</strong>／{activeItems.length} 筆）
-                  </span>
-                </label>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {selectedItemsForDelete.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedDeleteIds(new Set())}
-                      className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
-                    >
-                      取消勾選
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={selectedItemsForDelete.length === 0}
-                    onClick={() => openDeleteConfirm(selectedItemsForDelete)}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-red-600 px-3.5 text-sm font-extrabold text-white shadow-sm hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    刪除所選（{selectedItemsForDelete.length} 筆）
-                  </button>
-                  <button
-                    type="button"
-                    onClick={exitDeleteMode}
-                    className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
-                  >
-                    結束多選
-                  </button>
-                </div>
-              </div>
-            )}
+                {allExpanded ? (
+                  <>
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    全部收合
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    全部展開
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={toggleDeleteMode}
+                aria-pressed={deleteSelectMode}
+                className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border px-3 text-xs font-extrabold transition ${
+                  deleteSelectMode
+                    ? 'border-red-600 bg-red-600 text-white hover:bg-red-700'
+                    : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                }`}
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                {deleteSelectMode ? '結束刪除模式' : '刪除行程／多選刪除'}
+              </button>
+            </div>
           </div>
         )}
       </section>
+
+      {deleteSelectMode && activeItems.length > 0 && (
+        <div
+          role="region"
+          aria-label="多選刪除工具列"
+          className="sticky top-[3.6rem] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-red-300 bg-red-50 p-2.5 shadow-card print:hidden"
+        >
+          <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-extrabold text-red-950">
+            <input
+              ref={selectAllDeleteRef}
+              type="checkbox"
+              checked={allVisibleSelected}
+              onChange={toggleSelectAllVisible}
+              disabled={visibleItems.length === 0}
+              className="h-5 w-5 cursor-pointer accent-red-600 disabled:cursor-not-allowed disabled:opacity-50"
+            />
+            <span>
+              {kindFilter !== 'all' || keyword.trim() ? '全選目前篩選行程' : '全選本日行程'}（已勾選{' '}
+              <strong className="text-red-700">{selectedItemsForDelete.length}</strong>／{activeItems.length} 筆）
+            </span>
+          </label>
+          <button
+            type="button"
+            disabled={selectedItemsForDelete.length === 0}
+            onClick={() => openDeleteConfirm(selectedItemsForDelete)}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-red-600 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+            刪除所選（{selectedItemsForDelete.length} 筆）
+          </button>
+        </div>
+      )}
 
       {/* 依時間自動排序、分段排版 */}
       <section aria-label="當日行程（依時間排序）" className="space-y-4">
@@ -973,8 +1014,6 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             renderItem={(id, handle) => {
               const it = itemById.get(id);
               if (!it) return null;
-              const order = tokens.filter((t) => t.kind === 'item');
-              const index = order.findIndex((t) => t.kind === 'item' && t.id === id) + 1;
               const tokenIdx = tokens.findIndex((t) => t.kind === 'item' && t.id === id);
               const moved = pending?.moved.includes(id);
               const slot = slotOf(id);
@@ -982,7 +1021,6 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
               return (
                 <UnifiedCard
                   item={it}
-                  index={index}
                   includePhone={includePhone}
                   expanded={expandedIds.has(id)}
                   onToggleExpand={() => toggleExpand(id)}
@@ -1013,39 +1051,25 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             }}
           />
         ) : sections.length === 0 ? (
-          <div className="space-y-3 rounded-2xl border border-dashed border-slate-300 bg-white py-10 text-center">
+          <div className="space-y-3 rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center">
             <p className="text-base font-bold text-slate-600">
               {activeItems.length > 0 ? '沒有符合篩選條件的行程' : '這一天還沒有行程'}
             </p>
-            <div className="flex flex-wrap justify-center gap-2 print:hidden">
-              <button
-                type="button"
-                onClick={openNew}
-                className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white"
-              >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                新增行程／會議
-              </button>
-              <button
-                type="button"
-                onClick={openBatchFavorites}
-                className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border-2 border-amber-400 bg-amber-50 px-4 text-sm font-extrabold text-amber-950 hover:bg-amber-100"
-              >
-                <Star className="h-4 w-4 text-amber-600" aria-hidden="true" />
-                從常用行程多選上表
-              </button>
-              <button
-                type="button"
-                onClick={handleCopyPrevDay}
-                className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700"
-              >
-                <History className="h-4 w-4" aria-hidden="true" />
-                複製前一天
-              </button>
-            </div>
+            {activeItems.length === 0 && (
+              <div className="flex flex-wrap justify-center gap-2 print:hidden">
+                <button
+                  type="button"
+                  onClick={handleCopyPrevDay}
+                  className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <History className="h-4 w-4" aria-hidden="true" />
+                  把前一天的行程複製過來
+                </button>
+              </div>
+            )}
           </div>
         ) : (
-          sections.map(({ sec, list, indexMap }) => (
+          sections.map(({ sec, list }) => (
             <div key={sec} className="space-y-2">
               <h2 className="sticky top-[3.6rem] z-10 flex items-center gap-2 bg-slate-50/95 py-1.5 text-sm font-extrabold text-slate-700 backdrop-blur print:static">
                 <span className="rounded-lg bg-slate-800 px-2.5 py-0.5 text-white">{SECTION_META[sec].label}</span>
@@ -1055,7 +1079,6 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                 <UnifiedCard
                   key={it.id}
                   item={it}
-                  index={indexMap.get(it.id) ?? 0}
                   includePhone={includePhone}
                   expanded={expandedIds.has(it.id)}
                   onToggleExpand={() => toggleExpand(it.id)}
@@ -1119,37 +1142,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             </button>
           </span>
         </div>
-      ) : deleteSelectMode ? (
-        /* 多選刪除浮動操作列 */
-        <div
-          role="region"
-          aria-label="多選刪除快捷列"
-          className="fixed inset-x-3 bottom-[5.25rem] z-30 mx-auto flex max-w-xl flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-red-300 bg-white p-2.5 pl-4 text-slate-900 shadow-elevated md:bottom-6 print:hidden"
-        >
-          <span className="text-sm font-extrabold text-red-950">
-            已勾選 <span className="text-red-600">{selectedItemsForDelete.length}</span> 筆待刪除
-          </span>
-          <span className="flex gap-2">
-            <button
-              type="button"
-              onClick={exitDeleteMode}
-              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm font-bold text-slate-700 hover:bg-slate-100"
-            >
-              結束多選
-            </button>
-            <button
-              type="button"
-              disabled={selectedItemsForDelete.length === 0}
-              onClick={() => openDeleteConfirm(selectedItemsForDelete)}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-red-600 px-4 text-sm font-extrabold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <Trash2 className="h-4 w-4" aria-hidden="true" />
-              刪除所選（{selectedItemsForDelete.length} 筆）
-            </button>
-          </span>
-        </div>
-      ) : (
-        /* 浮動新增鈕 */
+      ) : !deleteSelectMode ? (
+        /* 浮動新增鈕（多選刪除時隱藏，避免與刪除操作混淆） */
         <button
           type="button"
           onClick={openNew}
@@ -1158,7 +1152,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
           <Plus className="h-5 w-5" aria-hidden="true" />
           新增
         </button>
-      )}
+      ) : null}
 
       {/* 操作結果提示（捲到下方也看得到；語音由上方 status 播報） */}
       {exportMsg && (
@@ -1177,11 +1171,6 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         title={editorTitle}
         submitLabel="💾 儲存（直接上表）"
         onClose={() => setEditing(null)}
-        onOpenFavorites={(draft) => {
-          stashDraft('board', { item: draft, title: editorTitle });
-          setEditing(null);
-          onOpenFavorites('board');
-        }}
         onSave={async (f) => {
           const isNew = !items.some((it) => it.id === f.id);
           await upsertScheduleItem(isNew ? { ...f, sortOrder: nextSortOrder(items) } : f);
@@ -1251,7 +1240,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                 className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-red-600 px-4 text-sm font-extrabold text-white hover:bg-red-700 disabled:opacity-50"
               >
                 <Trash2 className="h-4 w-4" aria-hidden="true" />
-                {deletingItems ? '刪除中…' : `最終確認永久刪除（${deleteModal.items.length} 筆）`}
+                {deletingItems ? '刪除中…' : `最終確認刪除（${deleteModal.items.length} 筆）`}
               </button>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1285,7 +1274,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
               </div>
             ) : (
               <div className="rounded-xl border-2 border-red-400 bg-red-50 p-3 text-sm font-extrabold text-red-950">
-                🚨 第 2／2 次最終確認：確定要永久刪除以下 <strong>{deleteModal.items.length}</strong> 筆行程嗎？按下「最終確認永久刪除」後將直接從工管表移除且無法復原！
+                🚨 第 2／2 次最終確認：確定要刪除以下 <strong>{deleteModal.items.length}</strong> 筆行程嗎？（刪除後若發現誤刪，仍可在畫面上方按「↩ 回復刪除」救回）
               </div>
             )}
 
@@ -1293,8 +1282,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
               {deleteModal.items.map((it) => {
                 const u = toUnified(it);
                 const meta = KIND_META[u.kind];
-                const idx = activeIndexMap.get(it.id);
                 const loc = formatLocationsSmart(u.locations, it.routeMode === 'route' ? ' ➡️ ' : '、');
+                const cleanTitle = stripDuplicateLeadingTime(it.title, it.startTime, u.endTime) || it.title || '（未填名稱）';
                 return (
                   <li
                     key={it.id}
@@ -1303,14 +1292,13 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                     }`}
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {idx && <span className="font-mono text-xs font-bold text-slate-400">#{idx}</span>}
                       <span className="rounded-md bg-slate-900 px-1.5 py-0.5 font-mono text-xs font-extrabold text-white">
                         {u.timeLabel}
                       </span>
                       <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ring-1 ${meta.badge}`}>
                         {meta.icon} {meta.label}
                       </span>
-                      <strong className="text-slate-900">{it.title || '（未填名稱）'}</strong>
+                      <strong className="text-slate-900">{cleanTitle}</strong>
                     </div>
                     {(loc || u.convenorName) && (
                       <p className="mt-1 text-xs text-slate-600">

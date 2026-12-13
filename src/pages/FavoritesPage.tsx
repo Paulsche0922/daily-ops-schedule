@@ -5,7 +5,6 @@ import {
   Check,
   ClipboardPaste,
   Copy,
-  CornerDownLeft,
   Download,
   FileEdit,
   FolderOpen,
@@ -17,7 +16,9 @@ import {
   Share2,
   Smartphone,
   Trash2,
+  Undo2,
   Upload,
+  X,
 } from 'lucide-react';
 import { buildSavedTemplate, UnifiedEditorModal } from '../components/UnifiedEditor';
 import {
@@ -27,12 +28,15 @@ import {
   revokeTransferShortCode,
 } from '../services/dictTransferService';
 import {
+  dismissLatestDictUndo,
   exportDictionaryBackupJson,
   exportDictionaryCompressedCode,
   findLegacyDefaults,
   formatDictionarySummary,
   getAreas,
   getCarryCatalog,
+  getDictUndoCount,
+  getLatestDictUndo,
   getPersonalDictionary,
   getSpots,
   getUnitOptions,
@@ -58,8 +62,10 @@ import {
   sortSavedTemplates,
   subscribePersonalDictionary,
   summarizeDictionary,
+  undoLastDictDelete,
   upsertSavedItem,
   type BackupParseResult,
+  type DictUndoEntry,
 } from '../services/personalDictService';
 import { batchSaveDayItems, subscribeDailySchedule } from '../services/storageService';
 import type { PersonalDictionary, SavedItemTemplate, ScheduleItem } from '../types/schedule';
@@ -73,7 +79,7 @@ import {
   parseVehiclesPaste,
   type PasteResult,
 } from '../utils/dictPaste';
-import { setPendingPick, takeFavTargetDate, type FavPick, type FavReturn } from '../utils/favBridge';
+import { takeFavTargetDate, type FavReturn } from '../utils/favBridge';
 import { parseSavedItemsPaste } from '../utils/savedItemPaste';
 import { computeEndTime, createBlankUnifiedItem, KIND_META, newItemId, nextSortOrder } from '../utils/unified';
 
@@ -84,7 +90,6 @@ const delBtnCls =
 
 /**
  * 📋 貼上新增：先給清楚的固定格式與範例，使用者可以一鍵帶入／複製範例改成自己的內容再存入。
- * 全站不用「空格」猜欄位，統一用明確符號（/ 或 *），一眼就懂、不容易誤判。
  * 若使用者誤把「換手機備份碼（OPS-DICT-V1/V2:...）」貼進此框，自動偵測並提供一鍵還原。
  */
 function PasteBox<T>({
@@ -94,7 +99,6 @@ function PasteBox<T>({
   required,
   ruleNote,
   example,
-  extraExample,
   parse,
   renderRow,
   onSave,
@@ -105,7 +109,6 @@ function PasteBox<T>({
   required: string;
   ruleNote: string;
   example: string;
-  extraExample?: { buttonLabel: string; content: string };
   parse: (text: string) => PasteResult<T>;
   renderRow: (row: T) => React.ReactNode;
   onSave: (rows: T[]) => string;
@@ -175,20 +178,6 @@ function PasteBox<T>({
               <FileEdit className="h-4 w-4" aria-hidden="true" />
               套用範例直接改
             </button>
-            {extraExample && (
-              <button
-                type="button"
-                onClick={() => {
-                  setText(extraExample.content);
-                  setMsg('已帶入含派車多行範例，修改後按下方「存入常用」');
-                  document.getElementById(id)?.focus();
-                }}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-sky-400 bg-sky-100 px-3.5 text-sm font-extrabold text-sky-950 hover:bg-sky-200"
-              >
-                <FileEdit className="h-4 w-4" aria-hidden="true" />
-                {extraExample.buttonLabel}
-              </button>
-            )}
             <button
               type="button"
               onClick={async () => {
@@ -329,9 +318,7 @@ const ListRow: React.FC<{
   label: string;
   checked?: boolean;
   onToggleCheck?: () => void;
-  pickText?: string;
-  onPick?: () => void;
-}> = ({ children, onDelete, onEdit, label, checked, onToggleCheck, pickText, onPick }) => (
+}> = ({ children, onDelete, onEdit, label, checked, onToggleCheck }) => (
   <li
     className={`rounded-xl border bg-white px-3 py-2 transition ${
       checked ? 'border-emerald-500 bg-emerald-50/40 ring-1 ring-emerald-300' : 'border-slate-200'
@@ -373,19 +360,6 @@ const ListRow: React.FC<{
         </button>
       </div>
     </div>
-    {pickText && onPick && (
-      <div className={`mt-1.5 ${onToggleCheck ? 'pl-[3.25rem]' : ''}`}>
-        <button
-          type="button"
-          onClick={onPick}
-          aria-label={`${pickText}：${label}`}
-          className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-amber-400 px-3 text-xs font-extrabold text-amber-950 hover:bg-amber-300"
-        >
-          <CornerDownLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          {pickText}
-        </button>
-      </div>
-    )}
   </li>
 );
 
@@ -400,18 +374,14 @@ const Empty: React.FC<{ text: string }> = ({ text }) => (
   <p className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-center text-sm text-slate-500">{text}</p>
 );
 
-const SAVED_ITEM_SIMPLE_EXAMPLE = [
-  '0830-0930/晨間工作會報/甲營區－會議室/少校張大明/中尉王小明/各單位主管/筆記本*1本',
-  '1330-1630/物資運送/甲營區－中山室 ➡️ 某某市火車站//上士李大華/下士陳小強/摺疊桌*2張/注意行車安全',
-  '待定/環境整理/甲營區－集合場///各單位公差*2',
-].join('\n');
-
-const SAVED_ITEM_VEHICLE_EXAMPLE = [
-  '📌0830-0930 週工作協調會📍甲營區－會議室',
+const SAVED_ITEM_LINE_EXAMPLE = [
+  '📋0600 晨間起床',
+  '',
+  '📋0750-0820 體重與專案檢測📍甲營區－醫務室',
   '🎖主持長官：少校張大明',
   '👤承辦人：甲單位 中尉王小明',
-  '👥與會人員：各單位主管',
-  '🎒攜帶物品：筆記本*1本',
+  '👥與會人員：A1、A2、A3組人員',
+  '🎒攜帶物品：錄影器與腳架*1組',
   '',
   '📋1310-1710 運送物資📍某某市火車站',
   '👤承辦人：乙單位 上士李大華',
@@ -473,10 +443,9 @@ function templateToScheduledItem(tpl: SavedItemTemplate, targetDate: string, sor
 }
 
 interface FavoritesPageProps {
-  /** 從表單或工管表按「選常用行程」進來 */
+  /** 從新增頁或工管表按「從常用行程多選上表」進來 */
   pickFor?: FavReturn | null;
   defaultTargetDate?: string;
-  onPicked?: () => void;
   onBack?: () => void;
   onBatchScheduled?: (targetDate: string, count: number) => void;
 }
@@ -484,20 +453,16 @@ interface FavoritesPageProps {
 export const FavoritesPage: React.FC<FavoritesPageProps> = ({
   pickFor = null,
   defaultTargetDate,
-  onPicked,
   onBack,
   onBatchScheduled,
 }) => {
   const todayStr = useMemo(() => dayjs().format('YYYY-MM-DD'), []);
   const tomorrowStr = useMemo(() => dayjs().add(1, 'day').format('YYYY-MM-DD'), []);
   const [dict, setDict] = useState<PersonalDictionary>(() => getPersonalDictionary());
+  const [latestUndo, setLatestUndo] = useState<DictUndoEntry | null>(() => getLatestDictUndo());
+  const [undoCount, setUndoCount] = useState<number>(() => getDictUndoCount());
   const [tab, setTab] = useState<Tab>(() => (pickFor ? 'items' : 'people'));
   const picking = Boolean(pickFor);
-  const singleFormPicking = pickFor === 'add' || pickFor === 'board';
-  const handlePick = (p: FavPick) => {
-    setPendingPick(p);
-    onPicked?.();
-  };
   const [msg, setMsg] = useState('');
   const [legacyConfirm, setLegacyConfirm] = useState(false);
 
@@ -613,7 +578,15 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
   const exportCodeRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => subscribePersonalDictionary(() => setDict(getPersonalDictionary())), []);
+  useEffect(
+    () =>
+      subscribePersonalDictionary(() => {
+        setDict(getPersonalDictionary());
+        setLatestUndo(getLatestDictUndo());
+        setUndoCount(getDictUndoCount());
+      }),
+    []
+  );
 
   // 非同步即時預覽貼上的 V2 / V1 / JSON 備份碼
   useEffect(() => {
@@ -856,9 +829,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
           className="sticky top-[3.6rem] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 shadow-card"
         >
           <p className="text-sm font-extrabold text-amber-950">
-            {singleFormPicking
-              ? '可勾選多筆一次「直接上工管表」，或點單筆「帶入整筆」回到表單修改。'
-              : '勾選要排入的常用行程（可多選），按「直接上工管表」即可依時間一次排好！'}
+            勾選要排入的常用行程（可單選或多選），按「直接上行程」即可依時間一次排入工管表！
           </p>
           <button
             type="button"
@@ -866,9 +837,42 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            {singleFormPicking ? '返回表單' : '返回工管表'}
+            {pickFor === 'add' ? '返回新增頁' : '返回工管表'}
           </button>
         </section>
+      )}
+      {latestUndo && (
+        <div
+          role="region"
+          aria-label="回復剛刪除常用資料"
+          className="sticky top-[3.6rem] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 text-amber-950 shadow-card"
+        >
+          <p className="text-sm font-extrabold">
+            ↩ 已刪除{latestUndo.label}
+            {undoCount > 1 && <span className="ml-1 text-xs font-bold text-amber-800">（可連續回復 {undoCount} 步）</span>}
+          </p>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const restored = undoLastDictDelete();
+                if (restored) flash(`✅ 已回復${restored.label}`);
+              }}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-extrabold text-white hover:bg-slate-800"
+            >
+              <Undo2 className="h-4 w-4" aria-hidden="true" />
+              回復刪除
+            </button>
+            <button
+              type="button"
+              onClick={() => dismissLatestDictUndo()}
+              aria-label="關閉回復提示"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
       )}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1233,15 +1237,11 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
             const pasteSection = (
               <PasteBox
                 id="fav-paste-saved-items"
-                label="常用行程（不綁日期，可一次貼 10 筆以上）"
-                formatRule="時間/名稱/地點/主持長官/承辦人/與會人員/攜帶物品/備註"
+                label="常用行程（直接用 LINE 一鍵複製簡訊格式，可一次貼多筆）"
+                formatRule="📋起訖時間 行程名稱📍地點（與 LINE 一鍵複製簡訊同格式）"
                 required="行程或會議名稱"
-                ruleNote="時間可填「0830-0930」或「待定」，後面沒用到的欄位可直接省略（中間跳過用 // 留空）；也支援直接貼上整段多行 LINE 行程訊息（含 🚗派車明細）！"
-                example={SAVED_ITEM_SIMPLE_EXAMPLE}
-                extraExample={{
-                  buttonLabel: '套用含派車多行範例',
-                  content: SAVED_ITEM_VEHICLE_EXAMPLE,
-                }}
+                ruleNote="直接貼上 LINE 行程文字即可（會議開頭可用 📌、時間未定可寫「時間待定」；底下可接 🎖主持長官、👤承辦人、👥與會人員、🎒攜帶物品、🚗派車、📝備註，沒用到的欄位整行省略）"
+                example={SAVED_ITEM_LINE_EXAMPLE}
                 parse={(t) => parseSavedItemsPaste(t, dict)}
                 renderRow={(tpl) => {
                   const k = tpl.item.kind ?? 'task';
@@ -1263,7 +1263,9 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
                         {[
                           (tpl.item.locations || []).join(tpl.item.routeMode === 'route' ? ' ➡️ ' : '、'),
                           tpl.item.host?.rankName ? `主持：${tpl.item.host.rankName}` : '',
-                          tpl.item.convenor?.rankName ? `承辦：${tpl.item.convenor.rankName}` : '',
+                          tpl.item.convenor?.rankName
+                            ? `承辦：${tpl.item.convenor.unit ? `${tpl.item.convenor.unit} ` : ''}${tpl.item.convenor.rankName}`
+                            : '',
                           tpl.item.attendees?.length ? `與會：${tpl.item.attendees.join('、')}` : '',
                           tpl.item.carryItems?.length ? `物品：${tpl.item.carryItems.join('、')}` : '',
                           tpl.item.needVehicle ? '🚗含派車' : '',
@@ -1351,25 +1353,16 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
                           <span className="text-sm font-extrabold text-emerald-950">
                             已選 {selectedTplIds.size} 筆 → 排上 {dayjs(scheduleDate).format('MM/DD(dd)')} 工管表
                           </span>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedTplIds(new Set())}
-                              className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
-                            >
-                              取消勾選
-                            </button>
-                            <button
-                              type="button"
-                              disabled={schedulingBatch}
-                              onClick={handleBatchScheduleToDate}
-                              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
-                            >
-                              {schedulingBatch
-                                ? '上表中…'
-                                : `🚀 將所選 ${selectedTplIds.size} 筆直接上行程`}
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            disabled={schedulingBatch}
+                            onClick={handleBatchScheduleToDate}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            {schedulingBatch
+                              ? '上表中…'
+                              : `🚀 將所選 ${selectedTplIds.size} 筆直接上行程`}
+                          </button>
                         </div>
                       )}
                     </div>
@@ -1394,9 +1387,6 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
                               })
                             }
                             onDelete={() => removeSavedItem(t.id)}
-                            {...(singleFormPicking
-                              ? { pickText: '帶入整筆', onPick: () => handlePick({ type: 'template', id: t.id }) }
-                              : {})}
                           >
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span

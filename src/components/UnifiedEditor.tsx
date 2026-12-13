@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronUp, Phone, Plus, Star, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronUp, Phone, Plus, Trash2, X } from 'lucide-react';
 import {
   getAllPlaces,
   getAreas,
@@ -22,12 +22,10 @@ import {
 } from '../services/personalDictService';
 import type { ItemKind, PersonalDictionary, QuickKey, SavedItemTemplate, ScheduleItem, VehicleEntry } from '../types/schedule';
 import { checkCandidateConflicts, normalizePersonKey } from '../utils/conflictEngine';
-import { formatSingleItemToLine, getSmartLocationLabels } from '../utils/lineFormatter';
-import { takePendingPick, type FavPick } from '../utils/favBridge';
+import { formatSingleItemToLine, getSmartLocationLabels, stripDuplicateLeadingTime } from '../utils/lineFormatter';
 import { formatCarry, looksLikeGroupEntry, normalizePlate, splitCarry } from '../utils/dictPaste';
 import {
   clearTimeConfirmWarnings,
-  computeEndTime,
   hhmmToInput,
   inputToHhmm,
   KIND_META,
@@ -356,12 +354,16 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
         : v.categoryIcon || '📋';
   const convenorName = v.convenor?.rankName?.trim() || '';
 
+  const resolvedEnd = v.isTBD || !spanMinutes(v.startTime, v.endTime) ? '' : v.endTime;
+  const cleanedTitle =
+    stripDuplicateLeadingTime(v.title, v.isTBD ? '' : v.startTime, resolvedEnd) || v.title.trim();
+
   return {
     ...withVehicles(v, v.needVehicle ? vehicles : []),
     kind,
     categoryIcon: icon,
-    title: v.title.trim(),
-    endTime: v.isTBD || !spanMinutes(v.startTime, v.endTime) ? '' : v.endTime,
+    title: cleanedTitle,
+    endTime: resolvedEnd,
     durationMinutes: v.isTBD ? undefined : spanMinutes(v.startTime, v.endTime),
     host: host ? { ...v.host, rankName: host } : undefined,
     convenor: convenorName ? { ...v.convenor, rankName: convenorName } : undefined,
@@ -597,8 +599,6 @@ export interface UnifiedEditorFormProps {
   onSubmit: (finalItem: ScheduleItem) => Promise<void> | void;
   onCancel?: () => void;
   inModal?: boolean;
-  /** 「⭐ 選常用行程」：前往常用儲存（由父層保存草稿並切換頁面） */
-  onOpenFavorites?: () => void;
   /** 純常用行程範本編輯模式（不強制填開始時間、不顯示「同時存成常用」勾選框） */
   templateOnly?: boolean;
 }
@@ -611,7 +611,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   onSubmit,
   onCancel,
   inModal = false,
-  onOpenFavorites,
   templateOnly = false,
 }) => {
   const uid = useId();
@@ -802,59 +801,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     ]);
   };
 
-  // ── 常用行程套用 ──
-  const applyTemplate = (t: SavedItemTemplate) => {
-    const tpl = JSON.parse(JSON.stringify(t.item)) as Partial<ScheduleItem>;
-    const tplVehicles = (tpl.vehicleGroups || []).flatMap((g) => g.vehicles || []).map((v) => ({
-      ...v,
-      id: `veh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    }));
-    const merged: ScheduleItem = normalizeForEdit({
-      ...value,
-      ...tpl,
-      id: value.id,
-      date: value.date,
-      source: value.source,
-      createdAt: value.createdAt,
-    } as ScheduleItem);
-    const next = withVehicles(merged, tplVehicles);
-    next.endTime = tpl.endTime || computeEndTime(next.startTime, next.durationMinutes);
-    next.durationMinutes = spanMinutes(next.startTime, next.endTime);
-    onChange(next);
-    showFlash(`已帶入常用行程「${t.name}」，請確認時間與人員`);
-  };
-
-  // ── 從「常用儲存」挑選後帶回 ──
-  const applyPick = (pick: FavPick) => {
-    switch (pick.type) {
-      case 'template': {
-        const t = (dict.savedItems || []).find((x) => x.id === pick.id);
-        if (t) applyTemplate(t);
-        break;
-      }
-      case 'person':
-        if (pick.role === 'convenor') onConvenorName(pick.name);
-        else if (pick.role === 'host') patch({ host: { ...value.host, rankName: pick.name } });
-        else patch({ attendees: Array.from(new Set([...(value.attendees || []), pick.name])) });
-        break;
-      case 'location':
-        if (!value.locations.includes(pick.value)) patch({ locations: [...value.locations, pick.value] });
-        break;
-      case 'carry':
-        patch({ carryItems: Array.from(new Set([...(value.carryItems || []), pick.value])) });
-        break;
-      default:
-        break;
-    }
-  };
-
-  useEffect(() => {
-    const pick = takePendingPick();
-    if (pick) applyPick(pick);
-    // 只在表單掛載時處理一次
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   /** 存檔後記錄最近用過的快選（每欄最多 15 個，超過移除最舊） */
   const rememberQuick = (f: ScheduleItem) => {
     const vs = getVehicles(f);
@@ -970,27 +916,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
             className={inputCls}
           />
         </div>
-
-        {onOpenFavorites && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2 ring-1 ring-amber-200">
-            <p className="text-sm font-bold text-amber-950">
-              要用存好的行程嗎？
-              {(dict.savedItems || []).length > 0 && (
-                <span className="ml-1 text-xs font-semibold text-amber-800">
-                  （已存 {(dict.savedItems || []).length} 筆・依時間排序／可多選直上）
-                </span>
-              )}
-            </p>
-            <button
-              type="button"
-              onClick={onOpenFavorites}
-              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border-2 border-amber-400 bg-white px-4 text-sm font-extrabold text-amber-900 hover:bg-amber-100"
-            >
-              <Star className="h-4 w-4" aria-hidden="true" />
-              選常用行程
-            </button>
-          </div>
-        )}
       </section>
 
       {/* 1 時間（起訖） */}
@@ -1795,9 +1720,8 @@ export const UnifiedEditorModal: React.FC<{
   submitLabel?: string;
   onClose: () => void;
   onSave: (finalItem: ScheduleItem) => Promise<void> | void;
-  onOpenFavorites?: (draft: ScheduleItem) => void;
   templateOnly?: boolean;
-}> = ({ open, initialItem, dayItems, title, submitLabel = '💾 儲存', onClose, onSave, onOpenFavorites, templateOnly = false }) => {
+}> = ({ open, initialItem, dayItems, title, submitLabel = '💾 儲存', onClose, onSave, templateOnly = false }) => {
   const [draft, setDraft] = useState<ScheduleItem | null>(null);
 
   useEffect(() => {
@@ -1819,7 +1743,6 @@ export const UnifiedEditorModal: React.FC<{
           onCancel={onClose}
           inModal
           templateOnly={templateOnly}
-          onOpenFavorites={onOpenFavorites ? () => onOpenFavorites(draft) : undefined}
         />
       )}
     </ModalDialog>

@@ -63,6 +63,73 @@ export function getPersonalDictionary(): PersonalDictionary {
   }
 }
 
+export interface DictUndoEntry {
+  id: string;
+  label: string;
+  snapshot: PersonalDictionary;
+  deletedAt: number;
+}
+
+const DICT_UNDO_KEY = 'daily_ops_dict_undo_v1';
+const MAX_DICT_UNDO = 15;
+
+function readDictUndoStack(): DictUndoEntry[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.sessionStorage.getItem(DICT_UNDO_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as DictUndoEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDictUndoStack(stack: DictUndoEntry[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(DICT_UNDO_KEY, JSON.stringify(stack.slice(0, MAX_DICT_UNDO)));
+  } catch {
+    /* ignore quota errors */
+  }
+}
+
+function recordDictUndo(label: string, before: PersonalDictionary): void {
+  const snapshot = JSON.parse(JSON.stringify(before)) as PersonalDictionary;
+  const entry: DictUndoEntry = {
+    id: `dict-undo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    label,
+    snapshot,
+    deletedAt: Date.now(),
+  };
+  writeDictUndoStack([entry, ...readDictUndoStack()]);
+}
+
+export function getLatestDictUndo(): DictUndoEntry | null {
+  const stack = readDictUndoStack();
+  return stack.length > 0 ? stack[0] : null;
+}
+
+export function getDictUndoCount(): number {
+  return readDictUndoStack().length;
+}
+
+export function undoLastDictDelete(): DictUndoEntry | null {
+  const stack = readDictUndoStack();
+  if (stack.length === 0) return null;
+  const [latest, ...rest] = stack;
+  writeDictUndoStack(rest);
+  savePersonalDictionary(latest.snapshot);
+  return latest;
+}
+
+export function dismissLatestDictUndo(): void {
+  const stack = readDictUndoStack();
+  if (stack.length === 0) return;
+  writeDictUndoStack(stack.slice(1));
+  notify();
+}
+
 export function savePersonalDictionary(dict: PersonalDictionary): void {
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(DICT_STORAGE_KEY, JSON.stringify(dict));
@@ -99,6 +166,8 @@ export function upsertPersonInDict(person: ContactPerson): void {
 
 export function removePersonFromDict(rankName: string): void {
   const dict = getPersonalDictionary();
+  if (!dict.people.some((p) => p.rankName === rankName)) return;
+  recordDictUndo(`人員「${rankName}」`, dict);
   dict.people = dict.people.filter((p) => p.rankName !== rankName);
   savePersonalDictionary(dict);
 }
@@ -120,6 +189,8 @@ export function upsertVehicleInDict(vehicle: PersonalDictionary['vehicles'][numb
 
 export function removeVehicleFromDict(plate: string): void {
   const dict = getPersonalDictionary();
+  if (!dict.vehicles.some((v) => v.plate.toUpperCase() === plate.toUpperCase())) return;
+  recordDictUndo(`車輛「${plate}」`, dict);
   dict.vehicles = dict.vehicles.filter((v) => v.plate.toUpperCase() !== plate.toUpperCase());
   savePersonalDictionary(dict);
 }
@@ -142,6 +213,8 @@ export function removeStringItemFromDict(
   value: string
 ): void {
   const dict = getPersonalDictionary();
+  if (!dict[category].includes(value)) return;
+  recordDictUndo(`常用項目「${value}」`, dict);
   dict[category] = dict[category].filter((item) => item !== value);
   savePersonalDictionary(dict);
 }
@@ -849,6 +922,9 @@ export function importSavedItems(templates: SavedItemTemplate[]): { added: numbe
 
 export function removeSavedItem(id: string): void {
   const dict = getPersonalDictionary();
+  const target = (dict.savedItems || []).find((t) => t.id === id);
+  if (!target) return;
+  recordDictUndo(`常用行程「${target.name}」`, dict);
   dict.savedItems = (dict.savedItems || []).filter((t) => t.id !== id);
   savePersonalDictionary(dict);
 }
@@ -944,6 +1020,7 @@ export function removeLegacyDefaults(): number {
   const dict = getPersonalDictionary();
   const found = findLegacyDefaults(dict);
   if (found.total === 0) return 0;
+  recordDictUndo(`舊版內建範例 ${found.total} 筆`, dict);
   const H = LEGACY_DEFAULT_HASHES;
   const has = (list: readonly string[], v: string) => list.includes(hashText(v.trim()));
   savePersonalDictionary({
@@ -1127,6 +1204,7 @@ export function importPlaces(rows: PlaceRow[]): number {
 
 export function removeArea(area: string): void {
   const dict = getPersonalDictionary();
+  recordDictUndo(`地點「${area}」`, dict);
   savePersonalDictionary({
     ...dict,
     camps: (dict.camps || []).filter((c) => c !== area),
@@ -1137,6 +1215,7 @@ export function removeArea(area: string): void {
 export function removeSpot(area: string, spot: string): void {
   const dict = getPersonalDictionary();
   const full = placeText(area, spot);
+  recordDictUndo(`地點「${full}」`, dict);
   savePersonalDictionary({ ...dict, locations: dict.locations.filter((l) => l !== full) });
 }
 
@@ -1181,6 +1260,7 @@ export function importCarry(rows: CarryRow[]): { added: number; updated: number 
 
 export function removeCarry(name: string): void {
   const dict = getPersonalDictionary();
+  recordDictUndo(`物品「${name}」`, dict);
   const keep = (raw: string) => (splitCarry(raw)?.name ?? raw.trim()) !== name;
   savePersonalDictionary({
     ...dict,
@@ -1216,6 +1296,7 @@ export function importGroups(names: string[]): { added: number; skipped: number 
 
 export function removeGroupFromDict(name: string): void {
   const dict = getPersonalDictionary();
+  recordDictUndo(`團體／公差「${name}」`, dict);
   savePersonalDictionary({
     ...dict,
     groups: (dict.groups || []).filter((g) => g !== name),

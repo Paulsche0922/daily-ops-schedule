@@ -4,7 +4,6 @@ import type { DailyScheduleDoc, ScheduleItem } from '../types/schedule';
 import {
   KIND_META,
   SECTION_META,
-  kindOf,
   remarkOf,
   SECTION_ORDER,
   sectionOf,
@@ -94,8 +93,42 @@ function formatVehicleSummary(vehicles: { vehicleType?: string }[]): string {
 }
 
 /**
- * 單筆行程轉 LINE 標準純文字（v6.2 精簡排版）
- * 第一行：圖示＋時間 標題📍地點
+ * 若行程標題開頭已重複包含該筆自身的起訖時間（例：標題誤存成「0630-0700 部隊用餐」），
+ * 自動去除重複的前綴時間，避免輸出成「📋0630-0700 0630-0700 部隊用餐」。
+ */
+export function stripDuplicateLeadingTime(
+  rawTitle: string,
+  startTime?: string,
+  endTime?: string
+): string {
+  let t = (rawTitle || '').trim();
+  if (!t) return '';
+  if (!startTime || !/^\d{4}$/.test(startTime)) {
+    const strippedTbd = t.replace(/^(?:時間待定|待定|時間待確認|待確認)\s+/, '').trim();
+    return strippedTbd || t;
+  }
+  const sh = startTime.slice(0, 2);
+  const sm = startTime.slice(2);
+  const startPat = `(?:${startTime}|${Number(sh)}[:：]${sm}|${sh}[:：]${sm})`;
+  let fullPat = startPat;
+  if (endTime && /^\d{4}$/.test(endTime)) {
+    const eh = endTime.slice(0, 2);
+    const em = endTime.slice(2);
+    const endPat = `(?:${endTime}|${Number(eh)}[:：]${em}|${eh}[:：]${em})`;
+    fullPat = `${startPat}(?:\\s*[-－—–~～至到]\\s*${endPat})?`;
+  }
+  const re = new RegExp(`^${fullPat}\\s+`);
+  while (re.test(t)) {
+    const next = t.replace(re, '').trim();
+    if (!next) break;
+    t = next;
+  }
+  return t;
+}
+
+/**
+ * 單筆行程轉 LINE 標準純文字
+ * 第一行：圖示＋時間 標題📍地點（無項次編號）
  * 後續：主持長官、承辦人、與會人員、攜帶物品、派車（依車型計數）、📝備註
  * 未填或只有「無」的欄位整行省略；不輸出持續時間
  */
@@ -112,7 +145,8 @@ export function formatSingleItemToLine(
   const lines: string[] = [];
   const num = typeof index === 'number' ? `${index}. ` : '';
   const icon = KIND_META[u.kind].icon;
-  const displayTitle = item.title.trim() || '（未填名稱）';
+  const cleanedTitle = stripDuplicateLeadingTime(item.title, item.startTime, u.endTime);
+  const displayTitle = cleanedTitle || item.title.trim() || '（未填名稱）';
   const locSep = item.routeMode === 'route' ? ' ➡️ ' : '、';
   const locText = formatLocationsSmart(u.locations, locSep);
   // 欄位未填、或去除前後空白後只有「無」→ 整行省略
@@ -175,7 +209,7 @@ export function formatSingleItemToLine(
 }
 
 /**
- * 完整全日工管表匯出（依時間自動排序、分段排版，會議與行程合併同一張表）
+ * 完整全日工管表匯出（保留日期標題、不列統計行、不列 1. 2. 3. 項次）
  */
 export function formatDailyScheduleToLine(
   doc: DailyScheduleDoc,
@@ -186,19 +220,13 @@ export function formatDailyScheduleToLine(
   const header = `🌟${d.format('YYYY/MM/DD')}（${d.format('dd')}）工管表`;
 
   const activeItems = sortByTime(items.filter((it) => it.isEnabled && it.reviewStatus !== 'rejected'));
-  const meetingCount = activeItems.filter((it) => kindOf(it) === 'meeting').length;
-  const summary = `共 ${activeItems.length} 項｜📌會議 ${meetingCount} 場｜📋行程 ${activeItems.length - meetingCount} 項`;
 
   const separator = options.compact ? '\n' : '\n\n';
   const blocks: string[] = [];
-  let counter = 0;
   SECTION_ORDER.forEach((sec: DaySection) => {
     const secItems = activeItems.filter((it) => sectionOf(it) === sec);
     if (secItems.length === 0) return;
-    const cards = secItems.map((it) => {
-      counter += 1;
-      return formatSingleItemToLine(it, options, counter);
-    });
+    const cards = secItems.map((it) => formatSingleItemToLine(it, options));
     blocks.push(`━━ ${SECTION_META[sec].label} ━━\n${cards.join(separator)}`);
   });
 
@@ -206,7 +234,7 @@ export function formatDailyScheduleToLine(
 
   const footer = rosterTextOf(doc, options.compact);
 
-  return [`${header}\n${summary}`, body, footer].filter(Boolean).join('\n\n');
+  return [header, body, footer].filter(Boolean).join('\n\n');
 }
 
 /**

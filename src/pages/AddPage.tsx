@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-tw';
-import { CalendarCheck2 } from 'lucide-react';
+import { CalendarCheck2, Star } from 'lucide-react';
 import { UnifiedEditorForm } from '../components/UnifiedEditor';
 import { subscribeDailySchedule, upsertScheduleItem } from '../services/storageService';
 import type { ScheduleItem } from '../types/schedule';
@@ -23,7 +23,7 @@ export const AddPage: React.FC<AddPageProps> = ({ onGoBoard, onOpenFavorites }) 
     for (let i = 0; i <= 6; i += 1) arr.push(dayjs().add(i, 'day').format('YYYY-MM-DD'));
     return arr;
   }, []);
-  // 從「常用儲存」帶入後回來：恢復剛才填到一半的表單
+  // 從「常用儲存」返回：恢復剛才填到一半的表單
   const [restored] = useState(() => takeDraft('add'));
   const [date, setDate] = useState(restored?.item.date || dates[1]);
   const [draft, setDraft] = useState<ScheduleItem>(() => restored?.item || createBlankUnifiedItem(dates[1]));
@@ -38,11 +38,24 @@ export const AddPage: React.FC<AddPageProps> = ({ onGoBoard, onOpenFavorites }) 
   return (
     <div className="space-y-3 pb-[calc(11rem+env(safe-area-inset-bottom,0px))] md:pb-24">
       <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-card">
-        <div>
-          <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">➕ 新增行程／會議</h1>
-          <p className="text-sm text-slate-600">
-            填完儲存後<strong>直接上表</strong>（不用等審核），自動依時間排序並複製 LINE 文字。要用存好的行程，按表單上方「選常用行程」。
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">➕ 新增行程／會議</h1>
+            <p className="mt-0.5 text-sm text-slate-600">
+              填完儲存後<strong>直接上表</strong>（不設審核），自動依時間排序並複製 LINE 文字。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              stashDraft('add', { item: { ...draft, date } });
+              onOpenFavorites('add');
+            }}
+            className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border-2 border-amber-400 bg-amber-50 px-3.5 text-sm font-extrabold text-amber-950 hover:bg-amber-100"
+          >
+            <Star className="h-4 w-4 text-amber-600" aria-hidden="true" />
+            從常用行程多選上表
+          </button>
         </div>
         <fieldset>
           <legend className="mb-1.5 text-sm font-extrabold text-slate-900">日期</legend>
@@ -119,10 +132,6 @@ export const AddPage: React.FC<AddPageProps> = ({ onGoBoard, onOpenFavorites }) 
         onChange={setDraft}
         dayItems={dayItems}
         submitLabel="🚀 儲存上表並複製 LINE"
-        onOpenFavorites={() => {
-          stashDraft('add', { item: { ...draft, date } });
-          onOpenFavorites('add');
-        }}
         onSubmit={async (f) => {
           const now = Date.now();
           const payload: ScheduleItem = {

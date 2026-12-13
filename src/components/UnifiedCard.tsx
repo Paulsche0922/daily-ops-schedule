@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import type { ScheduleItem } from '../types/schedule';
 import { copyText } from '../utils/clipboard';
-import { formatLocationsSmart, formatSingleItemToLine } from '../utils/lineFormatter';
+import { formatLocationsSmart, formatSingleItemToLine, stripDuplicateLeadingTime } from '../utils/lineFormatter';
 import {
   hhmmToInput,
   inputToHhmm,
@@ -34,7 +34,7 @@ const SECTION_SHORT_LABEL: Record<DaySection, string> = {
 
 interface UnifiedCardProps {
   item: ScheduleItem;
-  index: number;
+  index?: number;
   includePhone: boolean;
   /** 是否展開完整詳情（受控；未傳時預設折疊） */
   expanded?: boolean;
@@ -87,7 +87,6 @@ const Row: React.FC<{ label: string; icon: string; children: React.ReactNode; mu
  */
 export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   item,
-  index,
   includePhone,
   expanded: controlledExpanded,
   onToggleExpand,
@@ -120,6 +119,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   const meta = KIND_META[u.kind];
   const [copied, setCopied] = useState(false);
   const locText = formatLocationsSmart(u.locations, item.routeMode === 'route' ? ' ➡️ ' : '、');
+  const displayTitle = stripDuplicateLeadingTime(item.title, showStart, u.endTime) || item.title.trim() || '（未填名稱）';
 
   const compactTimeText =
     showTbd || !showStart
@@ -140,7 +140,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
 
   return (
     <article
-      aria-label={`${compactTimeText} ${item.title}`}
+      aria-label={`${compactTimeText} ${displayTitle}`}
       className={`overflow-hidden rounded-2xl border bg-white shadow-card transition print:break-inside-avoid print:shadow-none ${
         selectMode && selected
           ? 'border-red-400 ring-2 ring-red-200'
@@ -170,7 +170,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
               type="checkbox"
               checked={selected}
               onChange={() => onToggleSelect?.()}
-              aria-label={`勾選刪除「${item.title || '未填名稱'}」`}
+              aria-label={`勾選刪除「${displayTitle}」`}
               className="h-5 w-5 cursor-pointer accent-red-600"
             />
           </label>
@@ -184,7 +184,6 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           className={`min-w-0 flex-1 ${selectMode ? 'cursor-pointer select-none' : ''}`}
         >
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-mono text-xs font-bold text-slate-400">#{index}</span>
             <span
               className={`font-mono text-sm font-extrabold sm:text-base ${
                 pendingTime
@@ -203,7 +202,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             </span>
           </div>
           <h3 className="mt-0.5 min-w-0 break-words text-base font-extrabold leading-snug text-slate-900 sm:text-lg">
-            {item.title || '（未填名稱）'}
+            {displayTitle}
           </h3>
         </div>
 
