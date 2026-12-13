@@ -19,6 +19,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { CopyScheduleModal } from '../components/CopyScheduleModal';
 import { ModalDialog } from '../components/ModalDialog';
 import { PasteImportModal } from '../components/PasteImportModal';
 import { ReorderList, type ReorderToken } from '../components/ReorderList';
@@ -53,7 +54,6 @@ import {
   createBlankUnifiedItem,
   KIND_META,
   kindOf,
-  newItemId,
   nextSortOrder,
   sectionOf,
   SECTION_META,
@@ -98,6 +98,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const [showLinePreview, setShowLinePreview] = useState(false);
   const [pending, setPending] = useState<PendingOrder | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
+  const [copyModalOpen, setCopyModalOpen] = useState(false);
   const [savingOrder, setSavingOrder] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [deleteSelectMode, setDeleteSelectMode] = useState(false);
@@ -641,48 +642,6 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     flash(`⭐ 已存成常用行程「${it.title}」`);
   };
 
-  const handleCopyPrevDay = async () => {
-    const prev = dayjs(selectedDate).subtract(1, 'day').format('YYYY-MM-DD');
-    const prevItems = await new Promise<ScheduleItem[]>((resolve) => {
-      let unsub: (() => void) | null = null;
-      let done = false;
-      unsub = subscribeDailySchedule(prev, (_d, list) => {
-        if (done) return;
-        done = true;
-        window.setTimeout(() => {
-          unsub?.();
-          resolve(list);
-        }, 0);
-      });
-    });
-    const src = prevItems.filter((it) => it.isEnabled && it.reviewStatus !== 'rejected');
-    const existingKeys = new Set(activeItems.map((it) => `${it.startTime}|${it.title}`));
-    const toAdd = src
-      .filter((it) => !existingKeys.has(`${it.startTime}|${it.title}`))
-      .map((it) => ({
-        ...JSON.parse(JSON.stringify(it)),
-        id: newItemId(),
-        date: selectedDate,
-        reviewStatus: 'approved' as const,
-        source: 'inherited' as const,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      }));
-    if (toAdd.length === 0) {
-      flash('前一天沒有可複製的新行程');
-      return;
-    }
-    setConfirmDialog({
-      title: '複製前一天行程',
-      message: `確定要把前一天（${dayjs(prev).format('MM/DD')}）的 ${toAdd.length} 項行程複製到本日嗎？`,
-      confirmLabel: `確認複製 ${toAdd.length} 項`,
-      onConfirm: async () => {
-        await batchSaveDayItems(selectedDate, toAdd);
-        flash(`📥 已複製 ${toAdd.length} 項行程`);
-      },
-    });
-  };
-
   const filterBtns: { id: KindFilter; label: string }[] = [
     { id: 'all', label: `全部 ${activeItems.length}` },
     { id: 'meeting', label: `📌 會議 ${meetingCount}` },
@@ -755,6 +714,19 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
               </button>
             );
           })}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 print:hidden">
+          <button
+            type="button"
+            onClick={() => setCopyModalOpen(true)}
+            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border-2 border-indigo-500 bg-indigo-50 px-3.5 text-sm font-extrabold text-indigo-950 shadow-sm transition hover:bg-indigo-100 sm:w-auto"
+          >
+            <History className="h-4 w-4 shrink-0 text-indigo-700" aria-hidden="true" />
+            <span>
+              從其他日期複製行程（預設 {dayjs(selectedDate).subtract(1, 'day').format('MM/DD')} →{' '}
+              {dayjs(selectedDate).format('MM/DD')}）
+            </span>
+          </button>
         </div>
       </section>
 
@@ -1102,21 +1074,14 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             }}
           />
         ) : sections.length === 0 ? (
-          <div className="space-y-3 rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center">
+          <div className="space-y-2 rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center">
             <p className="text-base font-bold text-slate-600">
               {activeItems.length > 0 ? '沒有符合篩選條件的行程' : '這一天還沒有行程'}
             </p>
             {activeItems.length === 0 && (
-              <div className="flex flex-wrap justify-center gap-2 print:hidden">
-                <button
-                  type="button"
-                  onClick={handleCopyPrevDay}
-                  className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50"
-                >
-                  <History className="h-4 w-4" aria-hidden="true" />
-                  把前一天的行程複製過來
-                </button>
-              </div>
+              <p className="text-xs font-semibold text-slate-500 print:hidden">
+                可點上方日期列的「從其他日期複製行程」、「從常用行程多選上表」或右下角「＋新增」加入行程。
+              </p>
             )}
           </div>
         ) : (
@@ -1148,19 +1113,6 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
           ))
         )}
       </section>
-
-      {sections.length > 0 && (
-        <div className="flex justify-center print:hidden">
-          <button
-            type="button"
-            onClick={handleCopyPrevDay}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3 text-sm font-bold text-slate-600 hover:bg-slate-100"
-          >
-            <History className="h-4 w-4" aria-hidden="true" />
-            把前一天的行程複製過來
-          </button>
-        </div>
-      )}
 
       {/* 留職編組：貼上訊息 → 自動整理 → 一鍵複製／看全文 */}
       <RosterPanel doc={docForExport} onSave={saveDailyScheduleDoc} />
@@ -1238,6 +1190,22 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
           if (dates.length && !dates.includes(selectedDate)) onChangeDate(dates[0]);
           flash(
             `📋 已匯入 ${count} 筆（${dates.map((d) => dayjs(d).format('MM/DD')).join('、')}），已依時間排入工管表`
+          );
+        }}
+      />
+
+      <CopyScheduleModal
+        open={copyModalOpen}
+        onClose={() => setCopyModalOpen(false)}
+        defaultTargetDate={selectedDate}
+        currentBoardDate={selectedDate}
+        currentBoardActiveItems={activeItems}
+        onCopied={({ sourceDate, targetDate, count }) => {
+          if (targetDate !== selectedDate) {
+            applyDateChange(targetDate);
+          }
+          flash(
+            `📥 已從 ${dayjs(sourceDate).format('MM/DD')} 複製 ${count} 筆行程到 ${dayjs(targetDate).format('MM/DD')}（未覆蓋既有行程）`
           );
         }}
       />

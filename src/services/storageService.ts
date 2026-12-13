@@ -197,6 +197,28 @@ export function subscribeDailySchedule(
   };
 }
 
+/**
+ * 單次讀取指定日期的所有行程（直接查詢 items 子集合，避免 subscribeDailySchedule 主檔先回傳空陣列的競態問題）
+ */
+export async function fetchDailyScheduleItems(date: string): Promise<ScheduleItem[]> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return [];
+  const db = getDb();
+  if (db) {
+    try {
+      const snap = await getDocs(collection(db, 'schedules', date, 'items'));
+      const list: ScheduleItem[] = [];
+      snap.forEach((docSnap) => {
+        list.push(docSnap.data() as ScheduleItem);
+      });
+      return sortScheduleItems(list);
+    } catch (err) {
+      console.warn('[Firestore] fetchDailyScheduleItems fallback to local:', err);
+    }
+  }
+  const itemsMap = readLocalItemsMap();
+  return sortScheduleItems(itemsMap[date] || []);
+}
+
 export interface DaySummaryBadge {
   date: string;
   status: 'open' | 'locked';
