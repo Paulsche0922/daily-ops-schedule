@@ -596,6 +596,11 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     }
   };
 
+  const openCopy = () => {
+    setSheet(null);
+    setCopyModalOpen(true);
+  };
+
   const openNew = () => {
     setEditorTitle(`➕ 新增 ${dayjs(selectedDate).format('MM/DD(dd)')} 行程／會議`);
     setEditing(createBlankUnifiedItem(selectedDate));
@@ -907,6 +912,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         {sheet === 'search' && <ScheduleRange date={selectedDate} search onJump={jump}/>}
         {sheet === 'add' && <div className="ops-menu">
           <button onClick={() => { setSheet(null); openNew(); }}>新增行程<small>{selectedDate}</small></button>
+          <button onClick={openCopy}>從其他日期複製<small>複製到 {selectedDate}</small></button>
           <button onClick={() => setSheet('pick')}>套用常用行程<small>帶入表單後可修改</small></button>
           <button onClick={() => { setSheet(null); setTemplateOnly(true); setEditorTitle('新增常用行程'); setEditing(createBlankUnifiedItem(selectedDate)); }}>新增常用行程<small>只存為範本，不加入當日</small></button>
         </div>}
@@ -1086,7 +1092,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 print:hidden">
           <button
             type="button"
-            onClick={() => setCopyModalOpen(true)}
+            onClick={openCopy}
             className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border-2 border-indigo-500 bg-indigo-50 px-3.5 text-sm font-extrabold text-indigo-950 shadow-sm transition hover:bg-indigo-100 sm:w-auto"
           >
             <History className="h-4 w-4 shrink-0 text-indigo-700" aria-hidden="true" />
@@ -1617,9 +1623,14 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
               {displayItems.length > 0 ? '沒有符合篩選條件的行程' : '這一天還沒有行程'}
             </p>
             {displayItems.length === 0 && (
-              <p className="text-xs font-semibold text-slate-500 print:hidden">
-                可點上方日期列的「從其他日期複製行程」、「從常用行程多選上表」或右下角「＋新增」加入行程。
-              </p>
+              <button
+                type="button"
+                onClick={openCopy}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-emerald-700 px-4 text-base font-bold text-white hover:bg-emerald-800 print:hidden"
+              >
+                <Copy className="h-5 w-5" aria-hidden="true" />
+                從其他日期複製
+              </button>
             )}
           </div>
         ) : (
@@ -1795,6 +1806,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         currentBoardDate={selectedDate}
         currentBoardActiveItems={activeItems}
         onCopied={({ sourceDate, targetDate, count }) => {
+          setWeek(false);
+          setMore(false);
           if (targetDate !== selectedDate) {
             applyDateChange(targetDate);
           }
