@@ -1033,22 +1033,28 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
               type="button"
               onClick={() => setShowHistoryLog((v) => !v)}
               aria-expanded={showHistoryLog}
-              className="inline-flex min-h-[38px] items-center gap-1.5 text-xs font-extrabold text-slate-800 hover:text-slate-950"
+              className="inline-flex min-h-[38px] w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white/80 px-3 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-slate-50"
             >
-              <History className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>
-                {showHistoryLog ? '收合' : '查看'}核定與異動歷史紀錄（核定 {approvalHistoryList.length} 次｜移出{' '}
-                {allDepartureNotices.length} 筆｜項目異動 {itemHistoricalChanges.length} 筆）
+              <span className="inline-flex min-w-0 items-center gap-1.5 text-left">
+                <History className="h-3.5 w-3.5 shrink-0 text-slate-600" aria-hidden="true" />
+                <span className="truncate">
+                  修改歷程（項目 {itemHistoricalChanges.length} 筆
+                  {allDepartureNotices.length > 0 ? `｜移出 ${allDepartureNotices.length} 筆` : ''}
+                  {approvalHistoryList.length > 0 ? `｜核定 ${approvalHistoryList.length} 次` : ''}）
+                </span>
               </span>
-              {showHistoryLog ? (
-                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-extrabold text-slate-800">
+                {showHistoryLog ? '收合' : '展開'}
+                {showHistoryLog ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </span>
             </button>
 
             {showHistoryLog && (
-              <div className="mt-2 space-y-2.5 rounded-xl border border-slate-200 bg-white p-3 text-xs">
+              <div className="mt-2 max-h-72 space-y-2.5 overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white p-3 text-xs">
                 {approvalHistoryList.length > 0 && (
                   <div>
                     <h2 className="font-extrabold text-slate-900">📜 歷次整日核定紀錄</h2>
@@ -1077,15 +1083,30 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                     <h2 className="font-extrabold text-slate-900">📤 本日移出紀錄</h2>
                     <ul className="mt-1 space-y-1">
                       {allDepartureNotices.map((dep) => (
-                        <li key={dep.id} className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-slate-700">
-                          <span className="font-mono font-bold text-slate-900">
-                            {dayjs(dep.movedAt).format('MM/DD HH:mm')}
+                        <li
+                          key={dep.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-slate-700"
+                        >
+                          <span className="min-w-0 flex-1 break-words">
+                            <span className="font-mono font-bold text-slate-900">
+                              {dayjs(dep.movedAt).format('MM/DD HH:mm')}
+                            </span>
+                            {' — '}
+                            <strong>
+                              {KIND_META[dep.kind].icon} {dep.timeLabel} {dep.title}
+                            </strong>{' '}
+                            <span className="inline-flex items-center gap-0.5 text-emerald-800">
+                              <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                              移至 {dayjs(dep.toDate).format('YYYY/MM/DD（dd）')}
+                            </span>
                           </span>
-                          {' — '}
-                          <strong>
-                            {KIND_META[dep.kind].icon} {dep.timeLabel} {dep.title}
-                          </strong>{' '}
-                          已移至 {dayjs(dep.toDate).format('YYYY/MM/DD（dd）')}
+                          <button
+                            type="button"
+                            onClick={() => onChangeDate(dep.toDate)}
+                            className="inline-flex min-h-[32px] shrink-0 items-center rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 text-xs font-extrabold text-indigo-950 hover:bg-indigo-100"
+                          >
+                            前往 {dayjs(dep.toDate).format('MM/DD')}
+                          </button>
                         </li>
                       ))}
                     </ul>
@@ -1094,10 +1115,10 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
 
                 {itemHistoricalChanges.length > 0 && (
                   <div>
-                    <h2 className="font-extrabold text-slate-900">🕓 項目歷次異動紀錄</h2>
+                    <h2 className="font-extrabold text-slate-900">🕓 項目修改歷程</h2>
                     <ul className="mt-1 space-y-1">
-                      {itemHistoricalChanges.slice(0, 20).map((entry) => (
-                        <li key={entry.key} className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-slate-700">
+                      {itemHistoricalChanges.map((entry) => (
+                        <li key={entry.key} className="break-words rounded-lg bg-slate-50 px-2.5 py-1.5 text-slate-700">
                           <span className="font-mono font-bold text-slate-900">
                             {dayjs(entry.rec.at).format('MM/DD HH:mm')}
                           </span>
@@ -1369,49 +1390,6 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             </div>
           )}
         </div>
-      )}
-
-      {/* 原日期移出異動提示（持久化於原日期主檔，重新整理仍清楚顯示） */}
-      {approvalView.activeDepartures.length > 0 && (
-        <section
-          aria-label="原日期移出異動提示"
-          className="space-y-2 rounded-2xl border-2 border-indigo-300 bg-indigo-50/85 p-3.5 text-slate-900 shadow-card print:hidden"
-        >
-          <div className="flex items-center gap-2 text-sm font-extrabold text-indigo-950">
-            <span>📤 本日移出異動提示（共 {approvalView.activeDepartures.length} 筆）</span>
-          </div>
-          <ul className="space-y-2">
-            {approvalView.activeDepartures.map((dep) => (
-              <li
-                key={dep.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-white p-2.5 text-xs"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5 font-extrabold text-indigo-900">
-                    <span className="rounded-md bg-indigo-700 px-1.5 py-0.5 text-[11px] text-white">移出異動</span>
-                    <span className="font-mono text-slate-700">
-                      🕒 {dayjs(dep.movedAt).format('MM/DD HH:mm')}
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-emerald-800">
-                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      已移到 {dayjs(dep.toDate).format('YYYY/MM/DD（dd）')}
-                    </span>
-                  </div>
-                  <p className="text-sm font-extrabold text-slate-900">
-                    {KIND_META[dep.kind].icon} {dep.timeLabel} {dep.title}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onChangeDate(dep.toDate)}
-                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-indigo-400 bg-indigo-50 px-3 text-xs font-extrabold text-indigo-950 hover:bg-indigo-100"
-                >
-                  前往 {dayjs(dep.toDate).format('MM/DD')} 查看
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
       )}
 
       {/* 依時間自動排序、分段排版 */}

@@ -166,45 +166,16 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
     }
   };
 
+  const [showAllHistory, setShowAllHistory] = useState(false);
+
   const historyList: ItemChangeRecord[] =
     item.changeHistory && item.changeHistory.length > 0
       ? item.changeHistory
       : item.lastChange
         ? [item.lastChange]
-        : [];
-
-  const changeBannerText = (() => {
-    if (!highlighted) return '';
-    if (effectiveTag === 'CANCELLED') {
-      const ts = dayjs(item.cancelledAfterApproval?.at || activeChange?.at || item.updatedAt).format('MM/DD HH:mm');
-      const reason =
-        postApprovalChangeNote ||
-        item.cancelledAfterApproval?.reason ||
-        activeChange?.label ||
-        '原核定項目已取消';
-      return `🕒 ${ts}｜${reason}`;
-    }
-    if (effectiveTag === 'NEW') {
-      const ts = dayjs(activeChange?.at || item.createdAt || item.updatedAt).format('MM/DD HH:mm');
-      const typ = postApprovalChangeNote || (activeChange ? activeChange.label : '核定後新增');
-      return `🕒 ${ts}｜${typ}`;
-    }
-    if (effectiveTag === 'UPDATED') {
-      const ts = dayjs(activeChange?.at || item.updatedAt).format('MM/DD HH:mm');
-      if (postApprovalChangeNote) {
-        return `🕒 ${ts}｜${postApprovalChangeNote}`;
-      }
-      const typ = activeChange ? activeChange.label : '核定後修改';
-      const det = activeChange?.detail ? `（${activeChange.detail}）` : '';
-      return `🕒 ${ts}｜${typ}${det}`;
-    }
-    if (activeChange) {
-      const ts = dayjs(activeChange.at).format('MM/DD HH:mm');
-      const det = activeChange.detail ? `（${activeChange.detail}）` : '';
-      return `🕒 ${ts}｜${activeChange.label}${det}`;
-    }
-    return '';
-  })();
+        : activeChange
+          ? [activeChange]
+          : [];
 
   const cardHighlightClass =
     selectMode && selected
@@ -215,7 +186,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           ? 'border-rose-500 ring-2 ring-rose-400/80 bg-slate-900'
           : isInverted && effectiveTag === 'NEW'
             ? 'border-emerald-400 ring-2 ring-emerald-400/80 bg-slate-900'
-            : isInverted
+            : isInverted && effectiveTag === 'UPDATED'
               ? 'border-amber-400 ring-2 ring-amber-400/80 bg-slate-900'
               : u.kind === 'meeting'
                 ? 'border-indigo-200 bg-white'
@@ -242,13 +213,11 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             ? '【更新】'
             : effectiveTag === 'CANCELLED'
               ? '【取消】'
-              : highlighted
-                ? '【已修改】'
-                : ''
+              : ''
       }${compactTimeText} ${displayTitle}`}
       className={`overflow-hidden rounded-2xl border shadow-card transition print:break-inside-avoid print:bg-white print:shadow-none ${cardHighlightClass}`}
     >
-      {/* 精簡標頭列：左拖曳把手（或多選勾選框）｜中時間與標題＋異動反白標記｜右展開按鈕 */}
+      {/* 精簡標頭列：主頁預設不顯示「已修改」高亮與長篇修改歷程，點右側「展開」再查看詳情與修改歷程 */}
       <div className={`flex items-center gap-2 px-2.5 py-2.5 sm:gap-3 sm:px-3.5 ${headerBgClass}`}>
         {/* 最左側：已取消項目不提供多選刪除或拖曳；多選模式顯示 44x44 勾選框，一般模式顯示拖曳把手 */}
         {isCancelled ? null : selectMode ? (
@@ -290,11 +259,6 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
                 【取消】
               </span>
             )}
-            {highlighted && !effectiveTag && activeChange && (
-              <span className="rounded-md bg-amber-400 px-2 py-0.5 text-xs font-extrabold text-slate-950 shadow-sm">
-                ✏️ 已修改
-              </span>
-            )}
             <span
               className={`font-mono text-sm font-extrabold sm:text-base ${
                 pendingTime
@@ -327,19 +291,6 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           >
             {displayTitle}
           </h3>
-          {highlighted && changeBannerText && (
-            <p
-              className={`mt-1.5 inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-extrabold ${
-                isInverted
-                  ? isCancelled
-                    ? 'bg-rose-950/90 text-rose-100 ring-1 ring-rose-500/70 print:bg-rose-50 print:text-rose-900'
-                    : 'bg-slate-800 text-amber-200 ring-1 ring-slate-600 print:bg-amber-50 print:text-slate-900'
-                  : 'bg-white/90 text-slate-800 ring-1 ring-slate-300/80'
-              }`}
-            >
-              {changeBannerText}
-            </p>
-          )}
         </div>
 
         {/* 最右側：獨立展開／收合按鈕 */}
@@ -412,7 +363,17 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
       >
         {isCancelled && (
           <div className="mb-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-extrabold text-rose-950">
-            🚫 此項目於核定後被刪除／改期，系統保留【取消】標示讓所有人知悉異動（重新核定後將歸檔移除；若為誤刪可點下方「恢復此行程」）。
+            🚫 此項目於核定後取消
+            {postApprovalChangeNote || item.cancelledAfterApproval?.reason
+              ? `：${postApprovalChangeNote || item.cancelledAfterApproval?.reason}`
+              : ''}
+            （重新核定後將歸檔移除；若為誤刪可點下方「恢復此行程」）。
+          </div>
+        )}
+
+        {!isCancelled && effectiveTag === 'UPDATED' && postApprovalChangeNote && (
+          <div className="mb-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-extrabold text-amber-950">
+            🔸 核定後更新：{postApprovalChangeNote}
           </div>
         )}
 
@@ -483,19 +444,38 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             )}
           </Row>
           {historyList.length > 0 && (
-            <Row icon="🕓" label="異動紀錄">
-              <ul className="space-y-0.5 text-xs font-semibold text-slate-700">
-                {historyList.slice(0, 5).map((rec) => (
-                  <li key={rec.id}>
-                    <span className="font-mono font-bold text-slate-900">
-                      {dayjs(rec.at).format('MM/DD HH:mm')}
-                    </span>
-                    {' — '}
-                    <span>{rec.label}</span>
-                    {rec.detail ? <span className="text-slate-500">（{rec.detail}）</span> : null}
-                  </li>
-                ))}
-              </ul>
+            <Row icon="🕓" label="修改歷程">
+              <div className="print:hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowAllHistory((v) => !v)}
+                  aria-expanded={showAllHistory}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-extrabold text-slate-700 transition hover:bg-slate-100"
+                >
+                  <span>
+                    {showAllHistory ? '收合' : '展開'}修改歷程（{historyList.length} 筆）
+                  </span>
+                  {showAllHistory ? (
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </button>
+                {showAllHistory && (
+                  <ul className="mt-1.5 max-h-48 space-y-1 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs font-semibold text-slate-700">
+                    {historyList.map((rec) => (
+                      <li key={rec.id} className="break-words">
+                        <span className="font-mono font-bold text-slate-900">
+                          {dayjs(rec.at).format('MM/DD HH:mm')}
+                        </span>
+                        {' — '}
+                        <span>{rec.label}</span>
+                        {rec.detail ? <span className="text-slate-500">（{rec.detail}）</span> : null}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             </Row>
           )}
         </dl>

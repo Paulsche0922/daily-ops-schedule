@@ -435,16 +435,13 @@ export function computeDayApprovalView(
 
 /**
  * 判斷單筆行程是否應在網頁上「反白／高亮」顯示：
- * - 尚未核定前：只要該筆曾真正修改或跨日移入（有 lastChange）即反白高亮並顯示異動時間與內容。
- * - 已核定後：針對核定後【NEW】、【更新】、【取消】的異動項目反白高亮；重新核定後自動清除本輪標記與反白。
+ * - 尚未核定前：一般修改不在主頁直接高亮（修改歷程收在卡片「展開」內，維持主頁乾淨）。
+ * - 已核定後：僅針對核定後【NEW】、【更新】、【取消】的異動項目反白標示；重新核定後自動清除本輪標記與反白。
  */
 export function isItemHighlightedOnWeb(
-  item: ScheduleItem,
+  _item: ScheduleItem,
   doc: DailyScheduleDoc | null | undefined,
   postApprovalTag?: PostApprovalTag
 ): boolean {
-  if (doc?.approval) {
-    return Boolean(postApprovalTag);
-  }
-  return Boolean(item.lastChange);
+  return Boolean(doc?.approval && postApprovalTag);
 }
