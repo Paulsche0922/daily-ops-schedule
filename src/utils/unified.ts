@@ -92,6 +92,23 @@ const VALID_HHMM_RE = /^(?:[01]\d|2[0-3])[0-5]\d$/;
 const UNDETERMINED_TIME_RE =
   /^(?:(?:上午|早上|中午|下午|傍晚|晚上|晚間|夜間)?\s*(?:時間待定|待定|時間未定|未定|時間待確認|待確認|時間另訂|另訂|時間另定|另定|另行通知|待通知|尚未確定|時間未確定|TBD|tbd))(?:[（(][^）)]{0,30}[)）])?$/;
 
+const PURE_TBD_SYNONYM_RE =
+  /^(?:時間待定|待定|時間未定|未定|時間待確認|待確認|時間另訂|另訂|時間另定|另定|另行通知|待通知|尚未確定|時間未確定|TBD|tbd)$/i;
+
+/**
+ * 將「待定」「待確認」「時間待定」「時間待確認」「未定」等同義詞統一合併為單一標示「待定」
+ * （若有附加原文括號如「待確認（原文：下午）」，統一轉為「待定（原文：下午）」）
+ */
+export function normalizeUndeterminedTimeLabel(raw: string | undefined | null): string {
+  const clean = (raw ?? '').trim().replace(/\s+/g, '');
+  if (!clean) return '';
+  if (PURE_TBD_SYNONYM_RE.test(clean)) return '待定';
+  return clean.replace(
+    /時間待定|時間未定|時間待確認|時間另訂|時間另定|時間未確定|尚未確定|待確認|未定|TBD|tbd/g,
+    '待定'
+  );
+}
+
 /** 檢查是否為合法存在的 24 小時制四碼時間（0000～2359，不含 2400 或 2599 等不存在時間） */
 export function isValidHhmm(t: string | undefined | null): t is string {
   return typeof t === 'string' && VALID_HHMM_RE.test(t);
@@ -100,14 +117,14 @@ export function isValidHhmm(t: string | undefined | null): t is string {
 export type ParsedTimeInput =
   | { status: 'empty'; hhmm: '' }
   | { status: 'valid'; hhmm: string }
-  | { status: 'tbd'; hhmm: ''; label: string; isUnconfirmed: boolean }
+  | { status: 'tbd'; hhmm: ''; label: string }
   | { status: 'invalid_format' | 'invalid_range'; hhmm: ''; message: string };
 
 /**
  * 解析手機數字鍵盤輸入（例：0830）、貼上含冒號時間（例：08:30、8:30、全形０８：３０），
- * 或尚未確定的時間標示（例：「待定」、「待確認」、「時間待定」、「時間待確認」、「另訂」、「另行通知」）
+ * 或尚未確定的時間標示（統一合併為「待定」，向下相容輸入「待定」「待確認」「未定」等）
  * - 空字串 → empty（保持留空，絕不自動補 0000）
- * - 待定／待確認 → tbd（允許直接上表，並完整保留使用者輸入的時間標示）
+ * - 待定（含舊寫法待確認／未定等）→ tbd（允許直接上表，統一標示為「待定」）
  * - 格式不符或超出 00:00～23:59 → 回傳明確錯誤原因
  */
 export function parseTimeInput(raw: string | undefined | null): ParsedTimeInput {
@@ -115,12 +132,10 @@ export function parseTimeInput(raw: string | undefined | null): ParsedTimeInput 
   if (!original) return { status: 'empty', hhmm: '' };
 
   if (UNDETERMINED_TIME_RE.test(original)) {
-    const cleanLabel = original.replace(/\s+/g, '');
     return {
       status: 'tbd',
       hhmm: '',
-      label: cleanLabel,
-      isUnconfirmed: /確認|另訂|另定|通知|未確定/.test(cleanLabel),
+      label: normalizeUndeterminedTimeLabel(original) || '待定',
     };
   }
 
@@ -162,7 +177,7 @@ export function parseTimeInput(raw: string | undefined | null): ParsedTimeInput 
   return {
     status: 'invalid_format',
     hhmm: '',
-    message: `時間格式無效「${original}」（請輸入 4 碼如 0830、08:30，或設為「待定」「待確認」）`,
+    message: `時間格式無效「${original}」（請輸入 4 碼如 0830、08:30，或勾選「時間待定」）`,
   };
 }
 
@@ -253,14 +268,14 @@ export function toUnified(item: ScheduleItem): UnifiedView {
     ? item.carryItems
     : [...(item.documents || []), ...(item.tools || []), ...(item.uniforms || [])];
 
-  const customStartLabel = (item.customTimeLabel || '').trim();
-  const customEndLabel = (item.customEndTimeLabel || '').trim();
+  const customStartLabel = normalizeUndeterminedTimeLabel(item.customTimeLabel);
+  const customEndLabel = normalizeUndeterminedTimeLabel(item.customEndTimeLabel);
   const rawUnconfirmed = rawTimeOf(item).trim();
-  const legacyUnconfirmedLabel = isTimeUnconfirmed(item)
-    ? !rawUnconfirmed || rawUnconfirmed === '待確認' || rawUnconfirmed === '時間待確認'
-      ? rawUnconfirmed || '待確認'
-      : `待確認（原文：${rawUnconfirmed}）`
-    : '';
+  const hasDistinctRaw = Boolean(
+    rawUnconfirmed && !PURE_TBD_SYNONYM_RE.test(rawUnconfirmed.replace(/\s+/g, ''))
+  );
+  const legacyUnconfirmedLabel =
+    isTimeUnconfirmed(item) && hasDistinctRaw ? `待定（原文：${rawUnconfirmed}）` : '';
   const startDisplay = validStart || customStartLabel || legacyUnconfirmedLabel;
 
   const timeLabel =
@@ -274,7 +289,7 @@ export function toUnified(item: ScheduleItem): UnifiedView {
             ? `${startDisplay}-${validEnd}`
             : validEnd
               ? `至${validEnd}`
-              : startDisplay || '時間待定';
+              : startDisplay || '待定';
 
   return {
     kind,
@@ -306,7 +321,7 @@ export const SECTION_META: Record<
   morning: { label: '上午', range: '0000-1159', min: '0000', max: '1159', defaultStart: '0800' },
   afternoon: { label: '下午', range: '1200-1759', min: '1200', max: '1759', defaultStart: '1300' },
   evening: { label: '晚上', range: '1800-2359', min: '1800', max: '2359', defaultStart: '1900' },
-  tbd: { label: '時間待定／待確認', range: '', min: '', max: '', defaultStart: '' },
+  tbd: { label: '時間待定', range: '', min: '', max: '', defaultStart: '' },
 };
 
 export const SECTION_ORDER: DaySection[] = ['morning', 'afternoon', 'evening', 'tbd'];
@@ -390,7 +405,7 @@ export function createBlankUnifiedItem(date: string, kind: ItemKind = 'task'): S
   };
 }
 
-/** 資料轉為可編輯的統一格式（已清空的時間保持留空，不補回舊時間或 00:00；保留待定／待確認標示） */
+/** 資料轉為可編輯的統一格式（已清空的時間保持留空，不補回舊時間或 00:00；保留時間待定標示） */
 export function normalizeForEdit(item: ScheduleItem): ScheduleItem {
   const u = toUnified(item);
   return {
@@ -398,8 +413,14 @@ export function normalizeForEdit(item: ScheduleItem): ScheduleItem {
     kind: u.kind,
     startTime: u.startTime,
     endTime: u.endTime,
-    customTimeLabel: !u.startTime ? item.customTimeLabel : undefined,
-    customEndTimeLabel: !u.endTime ? item.customEndTimeLabel : undefined,
+    customTimeLabel:
+      !u.startTime && item.customTimeLabel?.trim()
+        ? normalizeUndeterminedTimeLabel(item.customTimeLabel)
+        : undefined,
+    customEndTimeLabel:
+      !u.endTime && item.customEndTimeLabel?.trim()
+        ? normalizeUndeterminedTimeLabel(item.customEndTimeLabel)
+        : undefined,
     isTBD: !u.startTime,
     durationMinutes: u.durationMinutes ?? undefined,
     attendees: [...u.attendees],

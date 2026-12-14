@@ -56,7 +56,7 @@ function parseTimeCol(raw: string): {
   if (!s) return { matched: true, startTime: '', endTime: '', isTBD: true };
   const m = s.match(TIME_TOKEN_RE);
   if (!m) return { matched: false, startTime: '', endTime: '', isTBD: false };
-  if (m[1]) return { matched: true, startTime: '', endTime: '', isTBD: true, customTimeLabel: m[1] };
+  if (m[1]) return { matched: true, startTime: '', endTime: '', isTBD: true, customTimeLabel: '待定' };
   const sh = Number(m[2]);
   const sm = Number(m[3]);
   if (sh > 23 || sm > 59) return { matched: false, startTime: '', endTime: '', isTBD: false };

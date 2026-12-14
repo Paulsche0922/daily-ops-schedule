@@ -66,7 +66,7 @@ export const AddPage: React.FC<AddPageProps> = ({ selectedDate, onChangeDate, on
           <div className="min-w-0 flex-1">
             <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">➕ 新增行程／會議</h1>
             <p className="mt-0.5 text-sm text-slate-600">
-              填完儲存後<strong>直接上表</strong>（不設審核，時間填「待定」或「待確認」也能先上表），自動依時間排序並複製 LINE 文字。
+              填完儲存後<strong>直接上表</strong>（不設審核，時間未定可選「時間待定」先上表），自動依時間排序並複製 LINE 文字。
             </p>
           </div>
           <button

@@ -120,7 +120,6 @@ export const PasteImportModal: React.FC<PasteImportModalProps> = ({
 
   const timeText = (e: ParsedEntry) => {
     if (e.timeOk) return e.endTime ? `${e.startTime}-${e.endTime}` : e.startTime;
-    if (e.explicitTbd) return '時間待定';
     return '';
   };
 
@@ -198,7 +197,7 @@ export const PasteImportModal: React.FC<PasteImportModalProps> = ({
               認出 <strong className="text-emerald-700">{parsed.entries.length}</strong> 筆
               {pendingCount > 0 && (
                 <>
-                  ，其中 <strong className="text-amber-700">{pendingCount}</strong> 筆時間待確認（匯入後請到工管表補上）
+                  ，其中 <strong className="text-amber-700">{pendingCount}</strong> 筆時間待定（可先匯入上表，確定後再補時間）
                 </>
               )}
             </p>
@@ -233,7 +232,7 @@ export const PasteImportModal: React.FC<PasteImportModalProps> = ({
                               <span className="text-slate-900">{t}</span>
                             ) : (
                               <span className="text-amber-700">
-                                ⚠️待確認
+                                待定
                                 {e.rawTime && (
                                   <span className="block font-sans text-xs font-semibold">（原文：{e.rawTime}）</span>
                                 )}

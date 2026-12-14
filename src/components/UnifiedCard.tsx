@@ -19,7 +19,6 @@ import { formatLocationsSmart, formatSingleItemToLine, stripDuplicateLeadingTime
 import {
   hhmmToInput,
   inputToHhmm,
-  isTimeUnconfirmed,
   KIND_META,
   remarkOf,
   SECTION_ORDER,
@@ -144,15 +143,13 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
 
   const compactTimeText = pendingTime
     ? pendingTime.isTBD || !pendingTime.startTime
-      ? item.customTimeLabel?.trim() || '待定'
+      ? u.timeLabel.startsWith('待定')
+        ? u.timeLabel
+        : '待定'
       : pendingTime.startTime
-    : item.customTimeLabel?.trim()
-      ? u.timeLabel
-      : isTimeUnconfirmed(item)
-        ? '待確認'
-        : u.timeLabel === '時間待定'
-          ? '待定'
-          : u.timeLabel;
+    : u.timeLabel === '時間待定'
+      ? '待定'
+      : u.timeLabel;
 
   const handleCopy = async () => {
     const ok = await copyText(
@@ -424,7 +421,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             <span className="font-mono">{u.timeLabel}</span>
           </Row>
           <Row icon="📍" label="地點" muted={!locText}>
-            {locText || '待確認'}
+            {locText || '未填'}
           </Row>
           <Row icon="🎖" label="主持長官" muted={!u.host}>
             {u.host || '無'}
@@ -447,7 +444,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
                 )}
               </span>
             ) : (
-              '待確認'
+              '未填'
             )}
           </Row>
           <Row icon="👥" label="與會人員" muted={u.attendees.length === 0}>

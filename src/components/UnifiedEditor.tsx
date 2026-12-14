@@ -26,12 +26,12 @@ import { checkCandidateConflicts, normalizePersonKey } from '../utils/conflictEn
 import { formatSingleItemToLine, getSmartLocationLabels, stripDuplicateLeadingTime } from '../utils/lineFormatter';
 import { formatCarry, looksLikeGroupEntry, normalizePlate, splitCarry } from '../utils/dictPaste';
 import {
-  buildTimeConfirmWarnings,
   clearTimeConfirmWarnings,
   isTimeUnconfirmed,
   isValidHhmm,
   KIND_META,
   normalizeForEdit,
+  normalizeUndeterminedTimeLabel,
   parseTimeInput,
   splitMulti,
   toUnified,
@@ -336,18 +336,18 @@ function hasDupCrew(v: VehicleEntry): boolean {
 
 function initialStartRawOf(v: ScheduleItem): string {
   if (!v.isTBD && isValidHhmm(v.startTime)) return v.startTime;
-  if (v.customTimeLabel?.trim()) return v.customTimeLabel.trim();
-  if (isTimeUnconfirmed(v)) return toUnified(v).timeLabel;
+  if (v.customTimeLabel?.trim()) return normalizeUndeterminedTimeLabel(v.customTimeLabel);
+  if (isTimeUnconfirmed(v)) return normalizeUndeterminedTimeLabel(toUnified(v).timeLabel);
   return '';
 }
 
 function initialEndRawOf(v: ScheduleItem): string {
   if (isValidHhmm(v.endTime)) return v.endTime;
-  if (v.customEndTimeLabel?.trim()) return v.customEndTimeLabel.trim();
+  if (v.customEndTimeLabel?.trim()) return normalizeUndeterminedTimeLabel(v.customEndTimeLabel);
   return '';
 }
 
-/** 送出前整理為最終統一格式（直接上表，不設審核；時間設為「待定」或「待確認」亦可直接上表並保留原時間標示） */
+/** 送出前整理為最終統一格式（直接上表，不設審核；時間待定亦可直接上表） */
 export function finalizeItem(v: ScheduleItem): ScheduleItem {
   const kind: ItemKind = v.kind ?? 'task';
   const host = v.host?.rankName?.trim() || '';
@@ -381,7 +381,7 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
     parsedS.status === 'tbd'
       ? parsedS.label
       : !resolvedStart && v.customTimeLabel?.trim()
-        ? v.customTimeLabel.trim()
+        ? normalizeUndeterminedTimeLabel(v.customTimeLabel)
         : undefined;
 
   const rawResolvedEnd = parsedE.status === 'valid' ? parsedE.hhmm : '';
@@ -396,7 +396,9 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
     !resolvedEnd && resolvedStart
       ? parsedE.status === 'tbd'
         ? parsedE.label
-        : v.customEndTimeLabel?.trim() || undefined
+        : v.customEndTimeLabel?.trim()
+          ? normalizeUndeterminedTimeLabel(v.customEndTimeLabel)
+          : undefined
       : undefined;
 
   const resolvedIsTBD = !resolvedStart;
@@ -405,16 +407,10 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
   const cleanedTitle =
     stripDuplicateLeadingTime(v.title, resolvedStart, resolvedEnd) || v.title.trim();
 
-  let resolvedWarnings = v.diagnosticWarnings;
-  if (resolvedStart || resolvedEnd) {
-    resolvedWarnings = clearTimeConfirmWarnings(v.diagnosticWarnings);
-  } else if (parsedS.status === 'tbd') {
-    resolvedWarnings = parsedS.isUnconfirmed
-      ? isTimeUnconfirmed(v) && v.diagnosticWarnings?.length
-        ? v.diagnosticWarnings
-        : buildTimeConfirmWarnings('')
-      : clearTimeConfirmWarnings(v.diagnosticWarnings);
-  }
+  const resolvedWarnings =
+    resolvedStart || resolvedEnd || parsedS.status === 'tbd'
+      ? clearTimeConfirmWarnings(v.diagnosticWarnings)
+      : v.diagnosticWarnings;
 
   return {
     ...withVehicles(v, v.needVehicle ? vehicles : []),
@@ -771,8 +767,15 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     onChange(next);
   };
 
-  /** 修改或清空「開始時間」（含設為「待定」或「待確認」）：只更新開始時間相關欄位，不改動結束時間 */
-  const handleStartRawChange = (nextRaw: string) => {
+  /** 修改或清空「開始時間」（含設為「時間待定」）：只更新開始時間相關欄位，不改動結束時間 */
+  const handleStartRawChange = (rawInput: string) => {
+    const prevParsed = parseTimeInput(startRaw);
+    const nextRaw =
+      prevParsed.status === 'tbd' && /[0-9０-９]/.test(rawInput)
+        ? rawInput
+            .replace(/時間待定|待定|時間未定|未定|時間待確認|待確認|TBD|tbd/g, '')
+            .trim()
+        : rawInput;
     setStartRaw(nextRaw);
     setErrors((prev) =>
       prev.length ? prev.filter((er) => !er.startsWith('開始時間：') && !er.startsWith('結束時間（')) : prev
@@ -783,13 +786,9 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     const pE = parseTimeInput(endRaw);
     const curValidEnd = pE.status === 'valid' ? pE.hhmm : '';
     const nextWarnings =
-      pS.status === 'valid' || pS.status === 'empty' || (pS.status === 'tbd' && !pS.isUnconfirmed)
+      pS.status === 'valid' || pS.status === 'empty' || pS.status === 'tbd'
         ? clearTimeConfirmWarnings(value.diagnosticWarnings)
-        : pS.status === 'tbd' && pS.isUnconfirmed
-          ? isTimeUnconfirmed(value) && value.diagnosticWarnings?.length
-            ? value.diagnosticWarnings
-            : buildTimeConfirmWarnings('')
-          : value.diagnosticWarnings;
+        : value.diagnosticWarnings;
 
     onChange({
       ...value,
@@ -820,34 +819,28 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     });
   };
 
-  const toggleUndeterminedTime = (label: '待定' | '待確認') => {
+  /** 單一合併選項「時間待定」：勾選後直接標示「待定」並可先上表；取消勾選則清空讓使用者填時間 */
+  const toggleUndeterminedTime = () => {
     setStartTouched(false);
-    if (startRaw.trim() === label) {
+    setEndTouched(false);
+    if (parseTimeInput(startRaw).status === 'tbd') {
       handleStartRawChange('');
+      startInputRef.current?.focus();
       return;
     }
-    const pE = parseTimeInput(endRaw);
-    const clearEndAlso = pE.status === 'tbd';
-    if (clearEndAlso) {
-      setEndRaw('');
-      setEndTouched(false);
-    }
-    setStartRaw(label);
+    setStartRaw('待定');
+    setEndRaw('');
     setErrors((prev) =>
       prev.length ? prev.filter((er) => !er.startsWith('開始時間：') && !er.startsWith('結束時間')) : prev
     );
-    const nextWarnings =
-      label === '待確認'
-        ? buildTimeConfirmWarnings('')
-        : clearTimeConfirmWarnings(value.diagnosticWarnings);
     onChange({
       ...value,
       startTime: '',
-      customTimeLabel: label,
-      endTime: clearEndAlso ? '' : value.endTime,
+      customTimeLabel: '待定',
+      endTime: '',
       customEndTimeLabel: undefined,
       isTBD: true,
-      diagnosticWarnings: nextWarnings,
+      diagnosticWarnings: clearTimeConfirmWarnings(value.diagnosticWarnings),
       durationMinutes: undefined,
     });
   };
@@ -1021,17 +1014,10 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
   const parsedStart = useMemo(() => parseTimeInput(startRaw), [startRaw]);
   const parsedEnd = useMemo(() => parseTimeInput(endRaw), [endRaw]);
+  const isTbdSelected = parsedStart.status === 'tbd';
 
-  const startImmediateInvalid =
-    parsedStart.status !== 'empty' &&
-    parsedStart.status !== 'valid' &&
-    parsedStart.status !== 'tbd' &&
-    (startRaw.trim().length >= 4 || /[^\d:：０-９\s]/.test(startRaw));
-  const endImmediateInvalid =
-    parsedEnd.status !== 'empty' &&
-    parsedEnd.status !== 'valid' &&
-    parsedEnd.status !== 'tbd' &&
-    (endRaw.trim().length >= 4 || /[^\d:：０-９\s]/.test(endRaw));
+  const startImmediateInvalid = parsedStart.status === 'invalid_range';
+  const endImmediateInvalid = parsedEnd.status === 'invalid_range';
 
   const startInlineErr =
     (parsedStart.status === 'invalid_format' || parsedStart.status === 'invalid_range') &&
@@ -1149,13 +1135,9 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     const customTimeLabel = pS.status === 'tbd' ? pS.label : undefined;
     const customEndTimeLabel = cleanStart && pE.status === 'tbd' ? pE.label : undefined;
     const nextWarnings =
-      cleanStart || cleanEnd || pS.status === 'empty' || (pS.status === 'tbd' && !pS.isUnconfirmed)
+      cleanStart || cleanEnd || pS.status === 'empty' || pS.status === 'tbd'
         ? clearTimeConfirmWarnings(value.diagnosticWarnings)
-        : pS.status === 'tbd' && pS.isUnconfirmed
-          ? isTimeUnconfirmed(value) && value.diagnosticWarnings?.length
-            ? value.diagnosticWarnings
-            : buildTimeConfirmWarnings('')
-          : value.diagnosticWarnings;
+        : value.diagnosticWarnings;
 
     const f = finalizeItem({
       ...value,
@@ -1258,36 +1240,31 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       {/* 1 時間（起訖） */}
       <FieldCard num={1} label="時間（起訖）">
         <p id={`${uid}-time-hint`} className="text-xs text-slate-500">
-          可輸入 4 碼（如 0830）或貼上 08:30；時間還沒確定也可直接選填「待定」或「待確認」先上表，並保留原本時間標示。
+          可輸入 4 碼（如 0830）或貼上 08:30；時間還沒確定可勾選「時間待定」（或留空）先上表。
         </p>
 
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="時間尚未確定快速設定">
-          <span className="text-xs font-extrabold text-slate-700">時間還沒確定？</span>
-          {(['待定', '待確認'] as const).map((lbl) => {
-            const active = startRaw.trim() === lbl;
-            return (
-              <button
-                key={lbl}
-                type="button"
-                aria-pressed={active}
-                onClick={() => toggleUndeterminedTime(lbl)}
-                className={`inline-flex min-h-[42px] items-center gap-1 rounded-xl border px-3.5 text-sm font-extrabold transition ${
-                  active
-                    ? 'border-amber-600 bg-amber-500 text-slate-950 shadow-sm'
-                    : 'border-slate-300 bg-slate-50 text-slate-800 hover:border-amber-400 hover:bg-amber-50'
-                }`}
-              >
-                {active ? `✓ ${lbl}` : `設為「${lbl}」`}
-              </button>
-            );
-          })}
-        </div>
+        <label
+          className={`inline-flex min-h-[48px] w-fit cursor-pointer select-none items-center gap-2.5 rounded-xl border px-3.5 py-2 text-sm font-extrabold transition ${
+            isTbdSelected
+              ? 'border-amber-600 bg-amber-100 text-amber-950 ring-1 ring-amber-500 shadow-sm'
+              : 'border-slate-300 bg-slate-50 text-slate-800 hover:border-amber-400 hover:bg-amber-50'
+          }`}
+        >
+          <input
+            type="checkbox"
+            name="isTimeTbd"
+            checked={isTbdSelected}
+            onChange={toggleUndeterminedTime}
+            className="h-5 w-5 cursor-pointer accent-amber-600"
+          />
+          <span>時間待定（還沒確定先上表）</span>
+        </label>
 
         <div className="time-range-box">
           <div className="time-range-grid">
             <div className="min-w-0">
               <label htmlFor={`${uid}-start`} className={subLabelCls}>
-                開始（選填，可填 0830、待定、待確認）
+                開始（選填）
               </label>
               <div className="flex items-center gap-1.5">
                 <input
@@ -1303,7 +1280,10 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                   enterKeyHint="next"
                   maxLength={30}
                   value={startRaw}
-                  placeholder="例：0830、待定、待確認"
+                  placeholder="例：0830 或留空"
+                  onFocus={(e) => {
+                    if (isTbdSelected) e.currentTarget.select();
+                  }}
                   onChange={(e) => handleStartRawChange(e.target.value)}
                   onBlur={() => {
                     setStartTouched(true);

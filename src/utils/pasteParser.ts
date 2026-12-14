@@ -501,12 +501,11 @@ function applySegment(d: Draft, seg: Segment, baseDate: string) {
         ? rest.trim().match(/^(時間待定|待定|時間未定|未定|時間待確認|待確認)$/)
         : null;
       if (explicitLabelMatch) {
-        const lbl = explicitLabelMatch[1];
         e.startTime = '';
         e.endTime = '';
         e.timeOk = false;
-        e.explicitTbd = !/確認/.test(lbl);
-        e.customTimeLabel = lbl;
+        e.explicitTbd = true;
+        e.customTimeLabel = '待定';
         e.rawTime = '';
         d.timeSource = 'label';
         break;
@@ -610,14 +609,13 @@ function applyHeaderText(d: Draft, text: string, baseDate: string) {
     t = (t.slice(0, dm.index) + t.slice(dm.index + dm.length)).replace(WEEKDAY_RE, ' ');
   }
   if (d.timeSource !== 'label') {
-    const tbdMatch = t.trim().match(/^(?:(時間待定|待定|時間未定|未定)|(時間待確認|待確認))(?:\s+|$)/);
+    const tbdMatch = t.trim().match(/^(?:時間待定|待定|時間未定|未定|時間待確認|待確認)(?:\s+|$)/);
     if (tbdMatch) {
-      const lbl = (tbdMatch[1] || tbdMatch[2] || '').trim();
       e.startTime = '';
       e.endTime = '';
       e.timeOk = false;
-      e.explicitTbd = Boolean(tbdMatch[1]);
-      e.customTimeLabel = lbl || undefined;
+      e.explicitTbd = true;
+      e.customTimeLabel = '待定';
       e.rawTime = '';
       d.timeSource = 'header';
       t = t.trim().slice(tbdMatch[0].length);

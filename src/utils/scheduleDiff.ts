@@ -13,11 +13,24 @@ import {
   createBlankUnifiedItem,
   isTimeUnconfirmed,
   KIND_META,
+  normalizeUndeterminedTimeLabel,
   rawTimeOf,
   remarkOf,
   sortByTime,
   toUnified,
 } from './unified';
+
+function normalizeSnapTimeLabel(label: string | undefined): string {
+  const t = (label || '').trim();
+  if (!t) return '待定';
+  return normalizeUndeterminedTimeLabel(t) || t;
+}
+
+function normalizeSnapUnconfirmedRaw(val: string | undefined): string {
+  const raw = (val || '').replace(/^UNCONFIRMED:/, '').trim();
+  if (!raw || normalizeUndeterminedTimeLabel(raw) === '待定') return '';
+  return raw;
+}
 
 function shortClip(text: string, max = 28): string {
   const oneLine = text.replace(/\s+/g, ' ').trim();
@@ -61,15 +74,22 @@ export function buildCanonicalSnapshot(item: ScheduleItem): ApprovedItemSnapshot
         note: (v.note || '').trim(),
       }))
     : [];
+  const rawUnc = isTimeUnconfirmed(item) ? normalizeSnapUnconfirmedRaw(rawTimeOf(item)) : '';
 
   return {
     kind: u.kind,
     startTime: u.startTime,
     endTime: u.endTime,
-    customTimeLabel: !u.startTime && item.customTimeLabel?.trim() ? item.customTimeLabel.trim() : undefined,
-    customEndTimeLabel: !u.endTime && item.customEndTimeLabel?.trim() ? item.customEndTimeLabel.trim() : undefined,
+    customTimeLabel:
+      !u.startTime && item.customTimeLabel?.trim()
+        ? normalizeUndeterminedTimeLabel(item.customTimeLabel)
+        : undefined,
+    customEndTimeLabel:
+      !u.endTime && item.customEndTimeLabel?.trim()
+        ? normalizeUndeterminedTimeLabel(item.customEndTimeLabel)
+        : undefined,
     timeLabel: u.timeLabel,
-    unconfirmedRawTime: isTimeUnconfirmed(item) ? `UNCONFIRMED:${rawTimeOf(item)}` : '',
+    unconfirmedRawTime: rawUnc ? `UNCONFIRMED:${rawUnc}` : '',
     title: cleanTitle,
     routeMode,
     locations,
@@ -106,14 +126,16 @@ export function diffSnapshots(a: ApprovedItemSnapshot, b: ApprovedItemSnapshot):
     changedFields.push('類型');
     details.push(`${KIND_META[a.kind].label}→${KIND_META[b.kind].label}`);
   }
+  const aTimeLabel = normalizeSnapTimeLabel(a.timeLabel);
+  const bTimeLabel = normalizeSnapTimeLabel(b.timeLabel);
   if (
     a.startTime !== b.startTime ||
     a.endTime !== b.endTime ||
-    a.timeLabel !== b.timeLabel ||
-    a.unconfirmedRawTime !== b.unconfirmedRawTime
+    aTimeLabel !== bTimeLabel ||
+    normalizeSnapUnconfirmedRaw(a.unconfirmedRawTime) !== normalizeSnapUnconfirmedRaw(b.unconfirmedRawTime)
   ) {
     changedFields.push('時間');
-    details.push(`${a.timeLabel}→${b.timeLabel}`);
+    details.push(`${aTimeLabel}→${bTimeLabel}`);
   }
   if (a.title !== b.title) {
     changedFields.push('名稱');
