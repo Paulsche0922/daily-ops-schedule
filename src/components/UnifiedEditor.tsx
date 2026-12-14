@@ -1,3 +1,4 @@
+import { TimeChoices } from './TimeChoices';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
 import { AlertTriangle, ArrowRight, Calendar, ChevronDown, ChevronUp, Phone, Plus, Trash2, Undo2, X } from 'lucide-react';
@@ -1312,6 +1313,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                   清除
                 </button>
               </div>
+              <TimeChoices label="開始" value={startRaw} onChange={handleStartRawChange} />
             </div>
 
             <div className="min-w-0">
@@ -1361,6 +1363,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                   清除
                 </button>
               </div>
+              <TimeChoices label="結束" value={endRaw} onChange={handleEndRawChange} />
             </div>
           </div>
 

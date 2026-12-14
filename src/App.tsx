@@ -49,7 +49,7 @@ export function App() {
         className="mx-auto max-w-5xl px-3 py-4 pb-28 sm:px-6 sm:py-6 md:pb-8 print:max-w-none print:p-0"
       >
         {activeTab === 'board' && (
-          <BoardPage selectedDate={boardDate} onChangeDate={setBoardDate} onOpenFavorites={openFavorites} />
+          <BoardPage onNavigate={changeTab} selectedDate={boardDate} onChangeDate={setBoardDate} onOpenFavorites={openFavorites} />
         )}
         {activeTab === 'add' && (
           <AddPage

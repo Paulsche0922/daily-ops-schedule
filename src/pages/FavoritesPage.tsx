@@ -1,3 +1,4 @@
+import { templateToScheduledItem } from '../utils/templateToScheduledItem';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
 import {
@@ -82,7 +83,7 @@ import {
 } from '../utils/dictPaste';
 import { takeFavTargetDate, type FavReturn } from '../utils/favBridge';
 import { parseSavedItemsPaste } from '../utils/savedItemPaste';
-import { computeEndTime, createBlankUnifiedItem, KIND_META, newItemId, nextSortOrder } from '../utils/unified';
+import { createBlankUnifiedItem, KIND_META, nextSortOrder } from '../utils/unified';
 
 type Tab = 'people' | 'vehicles' | 'locations' | 'carry' | 'items';
 
@@ -404,42 +405,7 @@ function templateToEditableItem(tpl: SavedItemTemplate): ScheduleItem {
   };
 }
 
-function templateToScheduledItem(tpl: SavedItemTemplate, targetDate: string, sortOrder: number, now: number): ScheduleItem {
-  const kind = tpl.item.kind ?? 'task';
-  const base = createBlankUnifiedItem(targetDate, kind);
-  const cloned = JSON.parse(JSON.stringify(tpl.item || {})) as Partial<ScheduleItem>;
-  const hasStart = Boolean(cloned.startTime && /^\d{4}$/.test(cloned.startTime));
-  const startTime = hasStart ? cloned.startTime! : '';
-  const endTime = hasStart ? cloned.endTime || computeEndTime(startTime, cloned.durationMinutes) : '';
-  return {
-    ...base,
-    ...cloned,
-    id: newItemId(),
-    date: targetDate,
-    reviewStatus: 'approved',
-    isEnabled: true,
-    source: 'template',
-    kind,
-    categoryIcon: cloned.categoryIcon || KIND_META[kind].icon,
-    title: (cloned.title || tpl.name || '').trim(),
-    startTime,
-    endTime,
-    customTimeLabel: !hasStart && cloned.customTimeLabel?.trim() ? cloned.customTimeLabel.trim() : undefined,
-    customEndTimeLabel: !endTime && cloned.customEndTimeLabel?.trim() ? cloned.customEndTimeLabel.trim() : undefined,
-    isTBD: !hasStart,
-    locations: Array.isArray(cloned.locations) ? cloned.locations : [],
-    attendees: Array.isArray(cloned.attendees) ? cloned.attendees : [],
-    carryItems: Array.isArray(cloned.carryItems) ? cloned.carryItems : [],
-    vehicleGroups: Array.isArray(cloned.vehicleGroups) ? cloned.vehicleGroups : [],
-    needVehicle: Boolean(cloned.needVehicle || (cloned.vehicleGroups && cloned.vehicleGroups.length > 0)),
-    remark: cloned.remark || '',
-    diagnosticWarnings:
-      !hasStart && Array.isArray(cloned.diagnosticWarnings) ? cloned.diagnosticWarnings : [],
-    sortOrder,
-    createdAt: now,
-    updatedAt: now,
-  };
-}
+
 
 interface FavoritesPageProps {
   /** 從新增頁或工管表按「從常用行程多選上表」進來 */
@@ -1283,7 +1249,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
                         <span className="font-mono text-xs font-bold text-slate-600">
                           {tpl.item.startTime
                             ? `${tpl.item.startTime}${tpl.item.endTime ? `-${tpl.item.endTime}` : ''}`
-                            : '時間待定'}
+                            : tpl.item.endTime ? '至' + tpl.item.endTime : '時間待定'}
                         </span>
                         <strong>{tpl.name}</strong>
                       </div>
@@ -1417,7 +1383,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
                         const k = t.item.kind ?? 'task';
                         const timeLabel = t.item.startTime
                           ? `${t.item.startTime}${t.item.endTime ? `-${t.item.endTime}` : ''}`
-                          : '時間待定';
+                          : t.item.endTime ? '至' + t.item.endTime : '時間待定';
                         return (
                           <ListRow
                             key={t.id}
