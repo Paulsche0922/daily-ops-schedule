@@ -1,3 +1,4 @@
+import { TimeChoices } from './TimeChoices';
 import React, { useId, useState } from 'react';
 import dayjs from 'dayjs';
 import {
@@ -17,8 +18,7 @@ import type { ItemChangeRecord, PostApprovalTag, ScheduleItem } from '../types/s
 import { copyText } from '../utils/clipboard';
 import { formatLocationsSmart, formatSingleItemToLine, stripDuplicateLeadingTime } from '../utils/lineFormatter';
 import {
-  hhmmToInput,
-  inputToHhmm,
+  parseTimeInput,
   KIND_META,
   remarkOf,
   SECTION_ORDER,
@@ -34,6 +34,7 @@ const SECTION_SHORT_LABEL: Record<DaySection, string> = {
 };
 
 interface UnifiedCardProps {
+  simple?: boolean;
   item: ScheduleItem;
   index?: number;
   includePhone: boolean;
@@ -99,6 +100,7 @@ const Row: React.FC<{ label: string; icon: string; children: React.ReactNode; mu
 export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   item,
   includePhone,
+  simple,
   expanded: controlledExpanded,
   onToggleExpand,
   onEdit,
@@ -203,6 +205,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
 
   return (
     <article
+      id={'schedule-' + item.id}
       data-highlighted={highlighted ? 'true' : undefined}
       data-inverted={isInverted ? 'true' : undefined}
       data-post-approval-tag={effectiveTag || undefined}
@@ -217,6 +220,13 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
       }${compactTimeText} ${displayTitle}`}
       className={`overflow-hidden rounded-2xl border shadow-card transition print:break-inside-avoid print:bg-white print:shadow-none ${cardHighlightClass}`}
     >
+      {simple && <button type="button" className="ops-entry print:hidden" aria-expanded={isExpanded} aria-controls={detailsId} onClick={toggleExpand}>
+        <strong>{compactTimeText}</strong>
+        <span>{displayTitle}<small className="ops-place">{locText || '未填地點'}</small></span>
+        {effectiveTag && <b>{effectiveTag === 'NEW' ? 'NEW' : effectiveTag === 'UPDATED' ? '更新' : '取消'}</b>}
+        {isExpanded ? <ChevronUp size={16}/> : <ChevronDown size={16}/>}
+      </button>}
+      <div className={simple ? 'hidden print:block' : undefined}>
       {/* 精簡標頭列：主頁預設不顯示「已修改」高亮與長篇修改歷程，點右側「展開」再查看詳情與修改歷程 */}
       <div className={`flex items-center gap-2 px-2.5 py-2.5 sm:gap-3 sm:px-3.5 ${headerBgClass}`}>
         {/* 最左側：已取消項目不提供多選刪除或拖曳；多選模式顯示 44x44 勾選框，一般模式顯示拖曳把手 */}
@@ -318,6 +328,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
         </button>
       </div>
 
+      </div>
       {/* 拖曳／移動後的新時間編輯提示（折疊時也顯示，方便立刻確認或微調新時間） */}
       {pendingTime && (
         <div className="border-t border-amber-300 bg-amber-50 px-3 py-2.5 print:hidden">
@@ -330,12 +341,14 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             </label>
             <input
               id={`pt-${item.id}`}
-              type="time"
-              step={300}
-              disabled={pendingTime.isTBD}
-              value={hhmmToInput(pendingTime.startTime)}
-              onChange={(e) => pendingTime.onChange({ startTime: inputToHhmm(e.target.value), isTBD: false })}
-              className="min-h-[44px] rounded-lg border border-amber-400 bg-white px-2 font-mono text-base font-bold disabled:bg-slate-100"
+              type="text" inputMode="numeric" placeholder="0830 或 08:30"
+              value={pendingTime.isTBD ? '' : pendingTime.startTime}
+              onChange={e => {
+                const raw = e.target.value;
+                const parsed = parseTimeInput(raw);
+                pendingTime.onChange({ startTime: parsed.status === 'valid' ? parsed.hhmm : raw, isTBD: !raw.trim() });
+              }}
+              className="min-h-[44px] min-w-0 max-w-full rounded-lg border border-amber-400 bg-white px-2 font-mono text-base font-bold disabled:bg-slate-100"
             />
             <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 text-sm font-bold text-amber-950">
               <input
@@ -348,6 +361,9 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
               />
               時間待定
             </label>
+            <button type="button" className="min-h-11" onClick={() => pendingTime.onChange({ startTime: '', isTBD: true })}>清除</button>
+            <TimeChoices label="移動後開始" value={pendingTime.isTBD ? '' : pendingTime.startTime}
+              onChange={startTime => pendingTime.onChange({ startTime, isTBD: false })} />
           </div>
         </div>
       )}

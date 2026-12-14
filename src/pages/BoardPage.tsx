@@ -1,3 +1,5 @@
+import { ScheduleRange } from '../components/ScheduleRange';
+import { templateToScheduledItem } from '../utils/templateToScheduledItem';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-tw';
@@ -42,7 +44,7 @@ import {
   subscribeApprovalAuth,
   type ApprovalAuthContext,
 } from '../services/approvalAuthService';
-import { upsertSavedItem } from '../services/personalDictService';
+import { getPersonalDictionary, upsertSavedItem } from '../services/personalDictService';
 import {
   approveDailySchedule,
   batchSaveDayItems,
@@ -77,6 +79,8 @@ import {
   clearTimeConfirmWarnings,
   computeEndTime,
   createBlankUnifiedItem,
+  isValidHhmm,
+  remarkOf,
   KIND_META,
   kindOf,
   nextSortOrder,
@@ -102,6 +106,7 @@ interface PendingOrder {
 }
 
 interface BoardPageProps {
+  onNavigate: (tab: "favorites" | "add") => void;
   selectedDate: string;
   onChangeDate: (d: string) => void;
   onOpenFavorites: (where: FavReturn) => void;
@@ -109,7 +114,7 @@ interface BoardPageProps {
 
 const isHHMM = (t: string) => /^\d{4}$/.test(t);
 
-export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate: rawChangeDate, onOpenFavorites }) => {
+export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate: rawChangeDate, onOpenFavorites, onNavigate }) => {
   const todayStr = useMemo(() => dayjs().format('YYYY-MM-DD'), []);
   const [dailyDoc, setDailyDoc] = useState<DailyScheduleDoc | null>(null);
   const [items, setItems] = useState<ScheduleItem[]>([]);
@@ -169,11 +174,18 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
 
   const applyDateChange = (d: string) => {
     setPending(null);
+    setShowHistoryLog(false);
+    setShowLinePreview(false);
+    setJumpId('');
     setExpandedIds(new Set());
     setDeleteSelectMode(false);
     setSelectedDeleteIds(new Set());
     setDeleteModal(null);
     setApproverModalMode(null);
+    if (d !== selectedDate) {
+      setDailyDoc(null);
+      setItems([]);
+    }
     rawChangeDate(d);
   };
 
@@ -248,6 +260,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
       const hay = [
         it.title,
         u.timeLabel,
+        remarkOf(it),
         u.locations.join(' '),
         u.host,
         u.convenorName,
@@ -325,8 +338,44 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     flash('📄 已下載文字檔');
   };
 
-  // ───────── 拖曳調整先後／時段 ─────────
-  const dragEnabled = !deleteSelectMode && kindFilter === 'all' && !keyword.trim() && displayItems.length > 0;
+  // 日表、跨日搜尋與本機顯示偏好
+  const [week, setWeek] = useState(false);
+  const [more, setMore] = useState(false);
+  const [reorder, setReorder] = useState(false);
+  const [sheet, setSheet] = useState<'search' | 'add' | 'pick' | null>(null);
+  const [templateOnly, setTemplateOnly] = useState(false);
+  const [jumpId, setJumpId] = useState('');
+  const [roomy, setRoomy] = useState(() => {
+    try { return localStorage.getItem('ops.board.density') === 'roomy'; } catch { return false; }
+  });
+  const setDensity = (value: boolean) => {
+    setRoomy(value);
+    try { localStorage.setItem('ops.board.density', value ? 'roomy' : 'compact'); } catch { /* 私密瀏覽 */ }
+  };
+  const jump = (day: string, id: string) => {
+    setSheet(null);
+    setWeek(false);
+    setMore(false);
+    setReorder(false);
+    setKeyword('');
+    setKindFilter('all');
+    applyDateChange(day);
+    setExpandedIds(new Set([id]));
+    setJumpId(id);
+  };
+  useEffect(() => {
+    if (!jumpId) return;
+    const card = document.getElementById('schedule-' + jumpId);
+    if (card && items.some(it => it.id === jumpId && it.date === selectedDate)) {
+      card.scrollIntoView({ block: 'center' });
+      card.querySelector<HTMLButtonElement>('.ops-entry')?.focus({ preventScroll: true });
+      setJumpId('');
+    }
+  }, [items, jumpId, selectedDate]);
+  const templates = sheet === 'pick' ? getPersonalDictionary().savedItems ?? [] : [];
+
+  // 拖曳調整先後／時段
+  const dragEnabled = (reorder || !!pending) && !deleteSelectMode && kindFilter === 'all' && !keyword.trim() && displayItems.length > 0;
   const itemById = useMemo(() => new Map(displayItems.map((it) => [it.id, it])), [displayItems]);
 
   const baseTokens = useMemo<ReorderToken[]>(() => {
@@ -465,6 +514,10 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
 
   const handleSaveOrder = async () => {
     if (!pending) return;
+    if (Object.values(pending.times).some(t => !t.isTBD && !isValidHhmm(t.startTime))) {
+      flash('請確認移動後的時間，例：0830 或 08:30');
+      return;
+    }
     setSavingOrder(true);
     try {
       const persistedIds = new Set(items.map((x) => x.id));
@@ -814,7 +867,146 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const editingIsExisting = Boolean(editing && items.some((it) => it.id === editing.id));
 
   return (
-    <div className="space-y-3 pb-28 md:pb-10">
+    <div className="ops-board space-y-3 pb-28 md:pb-10" data-density={roomy ? 'roomy' : 'compact'}>
+      <div className="ops-head print:hidden">
+        <div>
+          <h1><Calendar size={22} />工管表</h1>
+          <div className="ops-segment">
+            <button aria-pressed={!week} onClick={() => setWeek(false)}>日表</button>
+            <button aria-pressed={week} disabled={!!pending || deleteSelectMode}
+              onClick={() => { setWeek(true); setMore(false); }}>7 日綜整</button>
+          </div>
+        </div>
+        <div>
+          <button aria-label="前一天" onClick={() => onChangeDate(dayjs(selectedDate).subtract(1,'day').format('YYYY-MM-DD'))}>〈</button>
+          <label>{dayjs(selectedDate).format('YYYY 年 M 月 D 日 週dd')}
+            <input type="date" aria-label="選擇日期" value={selectedDate} onChange={e => e.target.value && onChangeDate(e.target.value)} />
+          </label>
+          <button aria-label="後一天" onClick={() => onChangeDate(dayjs(selectedDate).add(1,'day').format('YYYY-MM-DD'))}>〉</button>
+          <button onClick={() => onChangeDate(todayStr)}>今天</button>
+        </div>
+      </div>
+      <div className="ops-tools print:hidden">
+        <button disabled={!!pending || deleteSelectMode} onClick={() => setSheet('search')}><Search size={18}/>搜尋行程</button>
+        <div className="ops-segment">
+          <button aria-pressed={!roomy} onClick={() => setDensity(false)}>緊湊</button>
+          <button aria-pressed={roomy} onClick={() => setDensity(true)}>舒展</button>
+        </div>
+      </div>
+      {!pending && !deleteSelectMode && <div className="ops-bar print:hidden">
+        {week ? <span>選行程回到日表</span> : <>
+          <span>{approvalView.state === 'renew' ? 'RENEW' : approvalView.state === 'approved' ? '已核定' : '待核定'}</span>
+          {approvalView.state !== 'approved' && <button onClick={handleRequestApprove} disabled={!dailyDoc || dailyDoc.date !== selectedDate}>核定</button>}
+          <button onClick={handleCopyAll} disabled={!dailyDoc || dailyDoc.date !== selectedDate}>複製 LINE</button>
+          <button aria-expanded={more} onClick={() => { setMore(!more); window.scrollTo({top:0}); }}>更多</button>
+        </>}
+        <button onClick={() => setSheet('add')}><Plus size={16}/>新增</button>
+      </div>}
+      <ModalDialog open={!!sheet} onClose={() => setSheet(null)} maxWidthClass="ops-sheet w-full max-w-lg"
+        title={sheet === 'search' ? '搜尋行程' : sheet === 'pick' ? '套用常用行程' : '新增'}>
+        {sheet === 'search' && <ScheduleRange date={selectedDate} search onJump={jump}/>}
+        {sheet === 'add' && <div className="ops-menu">
+          <button onClick={() => { setSheet(null); openNew(); }}>新增行程<small>{selectedDate}</small></button>
+          <button onClick={() => setSheet('pick')}>套用常用行程<small>帶入表單後可修改</small></button>
+          <button onClick={() => { setSheet(null); setTemplateOnly(true); setEditorTitle('新增常用行程'); setEditing(createBlankUnifiedItem(selectedDate)); }}>新增常用行程<small>只存為範本，不加入當日</small></button>
+        </div>}
+        {sheet === 'pick' && <div className="ops-menu">
+          {templates.map(tpl => <button key={tpl.id} onClick={() => {
+            setSheet(null);
+            setEditorTitle('新增行程 · ' + selectedDate);
+            setEditing(templateToScheduledItem(tpl, selectedDate, nextSortOrder(items), Date.now()));
+          }}>{tpl.name}<small>{[tpl.item.startTime || '待定', tpl.item.endTime].filter(Boolean).join('－')}</small></button>)}
+          {!templates.length && <p>尚無範本，請先新增常用行程。</p>}
+        </div>}
+      </ModalDialog>
+      {week && <ScheduleRange key={selectedDate} date={selectedDate} onJump={jump} />}
+      <div className={week ? 'hidden' : 'space-y-3'}>
+      <div className={more ? 'space-y-3' : 'hidden print:block'}>
+        <div className="flex justify-around md:hidden print:hidden">
+          <button disabled={!!pending} onClick={() => onNavigate('add')}>完整新增頁</button>
+          <button disabled={!!pending} onClick={() => onNavigate('favorites')}>管理常用行程</button>
+        </div>
+        <button className="ops-order print:hidden" disabled={!!pending || isFilteredView || deleteSelectMode}
+          onClick={() => { setReorder(!reorder); setMore(false); }}>{reorder ? '結束排序' : '調整行程順序'}</button>
+
+      {/* 一鍵輸出 */}
+      <section
+        aria-label="一鍵輸出"
+        className="space-y-2.5 rounded-2xl bg-slate-900 p-3.5 text-white shadow-elevated print:hidden"
+      >
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <button
+            type="button"
+            onClick={handleCopyAll}
+            className="col-span-2 inline-flex min-h-[52px] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-slate-950 hover:bg-emerald-400 sm:col-span-1"
+          >
+            <Copy className="h-5 w-5" aria-hidden="true" />
+            一鍵複製 LINE
+          </button>
+          <button
+            type="button"
+            onClick={handleShare}
+            className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-slate-700 px-3 text-sm font-bold hover:bg-slate-600"
+          >
+            <Share2 className="h-4 w-4" aria-hidden="true" />
+            分享（LINE／簡訊）
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-slate-700 px-3 text-sm font-bold hover:bg-slate-600"
+          >
+            <Printer className="h-4 w-4" aria-hidden="true" />
+            列印/PDF
+          </button>
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="col-span-2 inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-slate-700 px-3 text-sm font-bold hover:bg-slate-600 sm:col-span-1"
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+            下載文字檔
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 font-semibold">
+            <input
+              type="checkbox"
+              checked={includePhone}
+              onChange={(e) => setIncludePhone(e.target.checked)}
+              className="h-4 w-4 accent-emerald-500"
+            />
+            輸出包含電話
+          </label>
+          <button
+            type="button"
+            onClick={() => setShowLinePreview((v) => !v)}
+            aria-expanded={showLinePreview}
+            className="inline-flex min-h-[40px] items-center gap-1 font-bold text-emerald-300"
+          >
+            {showLinePreview ? '收合' : '看'} LINE 全文
+            {showLinePreview ? (
+              <ChevronUp className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+        <p role="status" className="min-h-[1.25rem] text-sm font-bold text-emerald-300">
+          {exportMsg}
+        </p>
+        {pending && (
+          <p className="rounded-lg bg-amber-300 px-3 py-2 text-sm font-bold text-amber-950">
+            ⚠️ 拖曳調整尚未存檔，輸出的仍是存檔前的順序；按下方「存檔」後網頁與 LINE／簡訊會同步。
+          </p>
+        )}
+        {showLinePreview && (
+          <pre className="max-h-96 overflow-y-auto overscroll-contain whitespace-pre-wrap rounded-xl bg-white p-3.5 font-sans text-sm leading-relaxed text-slate-900">
+            {fullText}
+          </pre>
+        )}
+      </section>
+
       {/* 日期列 */}
       <section className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-card print:border-0 print:shadow-none">
         <div className="flex flex-wrap items-center justify-start gap-2.5 sm:gap-3">
@@ -906,6 +1098,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         </div>
       </section>
 
+      <details className="print:hidden">
+        <summary className="ops-order">核定詳情與異動歷程</summary>
       {/* 整日核定狀態與「已核定／重新核定」操作卡（一般人免登入填改，僅審核人輸入密碼審核） */}
       <section
         aria-label="整日核定狀態"
@@ -1139,84 +1333,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         )}
       </section>
 
-      {/* 一鍵輸出 */}
-      <section
-        aria-label="一鍵輸出"
-        className="space-y-2.5 rounded-2xl bg-slate-900 p-3.5 text-white shadow-elevated print:hidden"
-      >
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <button
-            type="button"
-            onClick={handleCopyAll}
-            className="col-span-2 inline-flex min-h-[52px] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-slate-950 hover:bg-emerald-400 sm:col-span-1"
-          >
-            <Copy className="h-5 w-5" aria-hidden="true" />
-            一鍵複製 LINE
-          </button>
-          <button
-            type="button"
-            onClick={handleShare}
-            className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-slate-700 px-3 text-sm font-bold hover:bg-slate-600"
-          >
-            <Share2 className="h-4 w-4" aria-hidden="true" />
-            分享（LINE／簡訊）
-          </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-slate-700 px-3 text-sm font-bold hover:bg-slate-600"
-          >
-            <Printer className="h-4 w-4" aria-hidden="true" />
-            列印/PDF
-          </button>
-          <button
-            type="button"
-            onClick={handleDownload}
-            className="col-span-2 inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-slate-700 px-3 text-sm font-bold hover:bg-slate-600 sm:col-span-1"
-          >
-            <Download className="h-4 w-4" aria-hidden="true" />
-            下載文字檔
-          </button>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-          <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 font-semibold">
-            <input
-              type="checkbox"
-              checked={includePhone}
-              onChange={(e) => setIncludePhone(e.target.checked)}
-              className="h-4 w-4 accent-emerald-500"
-            />
-            輸出包含電話
-          </label>
-          <button
-            type="button"
-            onClick={() => setShowLinePreview((v) => !v)}
-            aria-expanded={showLinePreview}
-            className="inline-flex min-h-[40px] items-center gap-1 font-bold text-emerald-300"
-          >
-            {showLinePreview ? '收合' : '看'} LINE 全文
-            {showLinePreview ? (
-              <ChevronUp className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="h-4 w-4" aria-hidden="true" />
-            )}
-          </button>
-        </div>
-        <p role="status" className="min-h-[1.25rem] text-sm font-bold text-emerald-300">
-          {exportMsg}
-        </p>
-        {pending && (
-          <p className="rounded-lg bg-amber-300 px-3 py-2 text-sm font-bold text-amber-950">
-            ⚠️ 拖曳調整尚未存檔，輸出的仍是存檔前的順序；按下方「存檔」後網頁與 LINE／簡訊會同步。
-          </p>
-        )}
-        {showLinePreview && (
-          <pre className="max-h-96 overflow-y-auto overscroll-contain whitespace-pre-wrap rounded-xl bg-white p-3.5 font-sans text-sm leading-relaxed text-slate-900">
-            {fullText}
-          </pre>
-        )}
-      </section>
-
+      </details>
       {/* 篩選與操作列 */}
       <section className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-card print:hidden">
         <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="類型篩選">
@@ -1321,6 +1438,9 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         )}
       </section>
 
+      </div>
+      {isFilteredView && <button className="ops-order print:hidden" onClick={() => { setKindFilter('all'); setKeyword(''); }}>清除日表篩選</button>}
+      {reorder && !pending && <button className="ops-order print:hidden" onClick={() => setReorder(false)}>結束排序</button>}
       {/* 置頂工具列：刪除後的回復列（迴車鍵／回復鍵）＋多選刪除列（共用單一 sticky 容器避免疊蓋） */}
       {(latestUndo || (deleteSelectMode && activeItems.length > 0)) && (
         <div className="sticky top-[3.6rem] z-20 space-y-2 print:hidden">
@@ -1517,6 +1637,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                     key={it.id}
                     item={it}
                     includePhone={includePhone}
+                    simple={!deleteSelectMode}
                     expanded={expandedIds.has(it.id)}
                     onToggleExpand={() => toggleExpand(it.id)}
                     selectMode={deleteSelectMode}
@@ -1543,6 +1664,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
 
       {/* 留職編組：貼上訊息 → 自動整理 → 一鍵複製／看全文 */}
       <RosterPanel doc={docForExport} onSave={saveDailyScheduleDoc} />
+      </div>
 
       {pending ? (
         /* 拖曳後的存檔列 */
@@ -1572,16 +1694,6 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             </button>
           </span>
         </div>
-      ) : !deleteSelectMode ? (
-        /* 浮動新增鈕（多選刪除時隱藏，避免與刪除操作混淆） */
-        <button
-          type="button"
-          onClick={openNew}
-          className="fixed bottom-[5.25rem] right-4 z-20 inline-flex min-h-[56px] items-center gap-2 rounded-full bg-emerald-600 px-5 text-base font-extrabold text-white shadow-elevated hover:bg-emerald-700 md:bottom-6 print:hidden"
-        >
-          <Plus className="h-5 w-5" aria-hidden="true" />
-          新增
-        </button>
       ) : null}
 
       {/* 操作結果提示（捲到下方也看得到；語音由上方 status 播報） */}
@@ -1599,8 +1711,9 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         initialItem={editing}
         dayItems={items}
         title={editorTitle}
-        submitLabel="💾 儲存（直接上表）"
-        onClose={() => setEditing(null)}
+        templateOnly={templateOnly}
+        submitLabel={templateOnly ? "儲存範本" : "💾 儲存（直接上表）"}
+        onClose={() => { setEditing(null); setTemplateOnly(false); }}
         onMoveToDate={
           editingIsExisting && editing
             ? async (targetDate) => {
@@ -1621,9 +1734,15 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             : undefined
         }
         onSave={async (f) => {
+          if (templateOnly) {
+            upsertSavedItem(buildSavedTemplate(f));
+            flash('已儲存常用行程，未加入當日');
+            return;
+          }
           const existing = items.find((it) => it.id === f.id);
           if (!existing) {
             await upsertScheduleItem({ ...f, sortOrder: nextSortOrder(items) });
+            setWeek(false);
             flash(`✅ 已新增「${f.title}」，已自動依時間排入工管表`);
             return;
           }

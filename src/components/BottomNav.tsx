@@ -39,7 +39,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab }) 
   return (
     <>
       {/* 頂部系統品牌列 */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-ops-900 text-white shadow-sm print:hidden">
+      <header data-board={activeTab === 'board'} className="sticky top-0 z-30 border-b border-slate-800 bg-ops-900 text-white shadow-sm print:hidden">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 font-mono text-sm font-bold tracking-tight text-white shadow-sm">
@@ -88,7 +88,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab }) 
 
       {/* 手機底部固定三大主畫面導覽列 */}
       <nav
-        aria-label="行動主選單"
+        data-board={activeTab === 'board'} aria-label="行動主選單"
         className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden print:hidden"
       >
         <div className="grid grid-cols-3 gap-1 px-2 pt-1.5">
