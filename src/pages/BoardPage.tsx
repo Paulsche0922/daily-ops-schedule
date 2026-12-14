@@ -496,6 +496,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
           ...it,
           sortOrder,
           startTime: timed ? t.startTime : '',
+          customTimeLabel: timed ? undefined : it.customTimeLabel,
+          customEndTimeLabel: timed ? undefined : it.customEndTimeLabel,
           isTBD: !timed,
           endTime: timed ? computeEndTime(t.startTime, dur) : '',
           durationMinutes: dur ?? undefined,

@@ -26,7 +26,9 @@ import { checkCandidateConflicts, normalizePersonKey } from '../utils/conflictEn
 import { formatSingleItemToLine, getSmartLocationLabels, stripDuplicateLeadingTime } from '../utils/lineFormatter';
 import { formatCarry, looksLikeGroupEntry, normalizePlate, splitCarry } from '../utils/dictPaste';
 import {
+  buildTimeConfirmWarnings,
   clearTimeConfirmWarnings,
+  isTimeUnconfirmed,
   isValidHhmm,
   KIND_META,
   normalizeForEdit,
@@ -332,7 +334,20 @@ function hasDupCrew(v: VehicleEntry): boolean {
   return Boolean(a && b && a === b);
 }
 
-/** 送出前整理為最終統一格式（直接上表，不設審核） */
+function initialStartRawOf(v: ScheduleItem): string {
+  if (!v.isTBD && isValidHhmm(v.startTime)) return v.startTime;
+  if (v.customTimeLabel?.trim()) return v.customTimeLabel.trim();
+  if (isTimeUnconfirmed(v)) return toUnified(v).timeLabel;
+  return '';
+}
+
+function initialEndRawOf(v: ScheduleItem): string {
+  if (isValidHhmm(v.endTime)) return v.endTime;
+  if (v.customEndTimeLabel?.trim()) return v.customEndTimeLabel.trim();
+  return '';
+}
+
+/** 送出前整理為最終統一格式（直接上表，不設審核；時間設為「待定」或「待確認」亦可直接上表並保留原時間標示） */
 export function finalizeItem(v: ScheduleItem): ScheduleItem {
   const kind: ItemKind = v.kind ?? 'task';
   const host = v.host?.rankName?.trim() || '';
@@ -356,9 +371,19 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
         : v.categoryIcon || '📋';
   const convenorName = v.convenor?.rankName?.trim() || '';
 
-  const parsedS = parseTimeInput(v.isTBD ? '' : v.startTime || '');
-  const parsedE = parseTimeInput(v.endTime || '');
+  const rawStartCandidate = v.isTBD ? v.customTimeLabel || '' : v.startTime || v.customTimeLabel || '';
+  const rawEndCandidate = v.endTime || v.customEndTimeLabel || '';
+  const parsedS = parseTimeInput(rawStartCandidate);
+  const parsedE = parseTimeInput(rawEndCandidate);
+
   const resolvedStart = parsedS.status === 'valid' ? parsedS.hhmm : '';
+  const resolvedCustomTimeLabel =
+    parsedS.status === 'tbd'
+      ? parsedS.label
+      : !resolvedStart && v.customTimeLabel?.trim()
+        ? v.customTimeLabel.trim()
+        : undefined;
+
   const rawResolvedEnd = parsedE.status === 'valid' ? parsedE.hhmm : '';
   // 一欄清空不影響另一欄：若只填結束（開始已清空），完整保留結束時間；若兩欄皆有填，結束須晚於開始
   const resolvedEnd =
@@ -367,11 +392,29 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
         ? rawResolvedEnd
         : ''
       : rawResolvedEnd;
+  const resolvedCustomEndTimeLabel =
+    !resolvedEnd && resolvedStart
+      ? parsedE.status === 'tbd'
+        ? parsedE.label
+        : v.customEndTimeLabel?.trim() || undefined
+      : undefined;
+
   const resolvedIsTBD = !resolvedStart;
   const resolvedDuration =
     resolvedStart && resolvedEnd ? spanMinutes(resolvedStart, resolvedEnd) : undefined;
   const cleanedTitle =
     stripDuplicateLeadingTime(v.title, resolvedStart, resolvedEnd) || v.title.trim();
+
+  let resolvedWarnings = v.diagnosticWarnings;
+  if (resolvedStart || resolvedEnd) {
+    resolvedWarnings = clearTimeConfirmWarnings(v.diagnosticWarnings);
+  } else if (parsedS.status === 'tbd') {
+    resolvedWarnings = parsedS.isUnconfirmed
+      ? isTimeUnconfirmed(v) && v.diagnosticWarnings?.length
+        ? v.diagnosticWarnings
+        : buildTimeConfirmWarnings('')
+      : clearTimeConfirmWarnings(v.diagnosticWarnings);
+  }
 
   return {
     ...withVehicles(v, v.needVehicle ? vehicles : []),
@@ -380,6 +423,8 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
     title: cleanedTitle,
     startTime: resolvedStart,
     endTime: resolvedEnd,
+    customTimeLabel: resolvedCustomTimeLabel,
+    customEndTimeLabel: resolvedCustomEndTimeLabel,
     isTBD: resolvedIsTBD,
     durationMinutes: resolvedDuration,
     host: host ? { ...v.host, rankName: host } : undefined,
@@ -394,8 +439,7 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
     remark: (v.remark || '').replace(/\s+$/, ''),
     preTimes: typeof v.remark === 'string' ? [] : v.preTimes,
     extraNotes: typeof v.remark === 'string' ? [] : v.extraNotes,
-    diagnosticWarnings:
-      resolvedStart || resolvedEnd ? clearTimeConfirmWarnings(v.diagnosticWarnings) : v.diagnosticWarnings,
+    diagnosticWarnings: resolvedWarnings,
     reviewStatus: 'approved',
     isEnabled: true,
     updatedAt: Date.now(),
@@ -414,6 +458,9 @@ export function buildSavedTemplate(item: ScheduleItem): SavedItemTemplate {
       title: f.title,
       startTime: f.startTime,
       endTime: f.endTime,
+      customTimeLabel: f.customTimeLabel,
+      customEndTimeLabel: f.customEndTimeLabel,
+      isTBD: f.isTBD,
       durationMinutes: f.durationMinutes,
       routeMode: f.routeMode,
       locations: f.locations,
@@ -424,6 +471,7 @@ export function buildSavedTemplate(item: ScheduleItem): SavedItemTemplate {
       needVehicle: f.needVehicle,
       vehicleGroups: f.vehicleGroups,
       remark: f.remark,
+      diagnosticWarnings: f.diagnosticWarnings,
     },
   };
 }
@@ -501,14 +549,30 @@ const TagInput: React.FC<{
   isKnown: (v: string) => boolean;
   onSavePeople: (names: string[]) => void;
   onSaveGroups: (names: string[]) => void;
-}> = ({ id, values, onChange, placeholder, groupChips, personChips, isKnown, onSavePeople, onSaveGroups }) => {
+  onDraftTextChange?: (raw: string) => void;
+}> = ({
+  id,
+  values,
+  onChange,
+  placeholder,
+  groupChips,
+  personChips,
+  isKnown,
+  onSavePeople,
+  onSaveGroups,
+  onDraftTextChange,
+}) => {
   const [text, setText] = useState('');
   const [pending, setPending] = useState<string[]>([]);
+  const updateText = (next: string) => {
+    setText(next);
+    onDraftTextChange?.(next);
+  };
   const add = (raw = text) => {
     const parts = splitMulti(raw);
     if (parts.length === 0) return;
     onChange(Array.from(new Set([...values, ...parts])));
-    setText('');
+    updateText('');
     const unknown = parts.filter((p) => !isKnown(p));
     if (unknown.length) setPending((prev) => Array.from(new Set([...prev, ...unknown])));
   };
@@ -538,7 +602,7 @@ const TagInput: React.FC<{
           id={id}
           type="text"
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => updateText(e.target.value)}
           onBlur={() => add()}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !isImeComposing(e)) {
@@ -650,28 +714,33 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   const [vehSkip, setVehSkip] = useState<string[]>([]);
   const [removedVehicles, setRemovedVehicles] = useState<{ index: number; vehicle: VehicleEntry }[]>([]);
 
+  const [attDraftText, setAttDraftText] = useState('');
   const [showPreview, setShowPreview] = useState(true);
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [flash, setFlash] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // 時間欄位原始輸入狀態：支援數字鍵盤直打 0830、貼上 08:30、退格刪空與兩欄各自獨立清除
+  // 時間欄位原始輸入狀態：支援數字鍵盤直打 0830、貼上 08:30、設為「待定」或「待確認」、退格刪空與兩欄各自獨立清除
   const startInputRef = useRef<HTMLInputElement | null>(null);
   const endInputRef = useRef<HTMLInputElement | null>(null);
   const [prevItemId, setPrevItemId] = useState(value.id);
-  const [startRaw, setStartRaw] = useState(() =>
-    !value.isTBD && isValidHhmm(value.startTime) ? value.startTime : ''
-  );
-  const [endRaw, setEndRaw] = useState(() => (isValidHhmm(value.endTime) ? value.endTime : ''));
+  const [startRaw, setStartRaw] = useState(() => initialStartRawOf(value));
+  const [endRaw, setEndRaw] = useState(() => initialEndRawOf(value));
   const [startTouched, setStartTouched] = useState(false);
   const [endTouched, setEndTouched] = useState(false);
   const [submitAttempted, setSubmitAttempted] = useState(false);
 
   if (value.id !== prevItemId) {
     setPrevItemId(value.id);
-    setStartRaw(!value.isTBD && isValidHhmm(value.startTime) ? value.startTime : '');
-    setEndRaw(isValidHhmm(value.endTime) ? value.endTime : '');
+    setStartRaw(initialStartRawOf(value));
+    setEndRaw(initialEndRawOf(value));
+    setAttDraftText('');
+    setAreaInput('');
+    setSpotInput('');
+    setCarrySel('');
+    setCarryName('');
+    setCarryQty('');
     setStartTouched(false);
     setEndTouched(false);
     setSubmitAttempted(false);
@@ -702,7 +771,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     onChange(next);
   };
 
-  /** 修改或清空「開始時間」：只更新 startTime / isTBD，絕不改動結束時間（endRaw / endTime） */
+  /** 修改或清空「開始時間」（含設為「待定」或「待確認」）：只更新開始時間相關欄位，不改動結束時間 */
   const handleStartRawChange = (nextRaw: string) => {
     setStartRaw(nextRaw);
     setErrors((prev) =>
@@ -710,17 +779,29 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     );
     const pS = parseTimeInput(nextRaw);
     const nextStart = pS.status === 'valid' ? pS.hhmm : '';
+    const nextCustomTimeLabel = pS.status === 'tbd' ? pS.label : undefined;
     const pE = parseTimeInput(endRaw);
     const curValidEnd = pE.status === 'valid' ? pE.hhmm : '';
+    const nextWarnings =
+      pS.status === 'valid' || pS.status === 'empty' || (pS.status === 'tbd' && !pS.isUnconfirmed)
+        ? clearTimeConfirmWarnings(value.diagnosticWarnings)
+        : pS.status === 'tbd' && pS.isUnconfirmed
+          ? isTimeUnconfirmed(value) && value.diagnosticWarnings?.length
+            ? value.diagnosticWarnings
+            : buildTimeConfirmWarnings('')
+          : value.diagnosticWarnings;
+
     onChange({
       ...value,
       startTime: nextStart,
+      customTimeLabel: nextCustomTimeLabel,
       isTBD: !nextStart,
+      diagnosticWarnings: nextWarnings,
       durationMinutes: nextStart && curValidEnd ? spanMinutes(nextStart, curValidEnd) : undefined,
     });
   };
 
-  /** 修改或清空「結束時間」：只更新 endTime，絕不改動開始時間（startRaw / startTime / isTBD） */
+  /** 修改或清空「結束時間」：只更新結束時間相關欄位，絕不改動開始時間 */
   const handleEndRawChange = (nextRaw: string) => {
     setEndRaw(nextRaw);
     setErrors((prev) =>
@@ -728,12 +809,46 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     );
     const pE = parseTimeInput(nextRaw);
     const nextEnd = pE.status === 'valid' ? pE.hhmm : '';
+    const nextCustomEndLabel = pE.status === 'tbd' ? pE.label : undefined;
     const pS = parseTimeInput(startRaw);
     const curValidStart = pS.status === 'valid' ? pS.hhmm : '';
     onChange({
       ...value,
       endTime: nextEnd,
+      customEndTimeLabel: curValidStart ? nextCustomEndLabel : undefined,
       durationMinutes: curValidStart && nextEnd ? spanMinutes(curValidStart, nextEnd) : undefined,
+    });
+  };
+
+  const toggleUndeterminedTime = (label: '待定' | '待確認') => {
+    setStartTouched(false);
+    if (startRaw.trim() === label) {
+      handleStartRawChange('');
+      return;
+    }
+    const pE = parseTimeInput(endRaw);
+    const clearEndAlso = pE.status === 'tbd';
+    if (clearEndAlso) {
+      setEndRaw('');
+      setEndTouched(false);
+    }
+    setStartRaw(label);
+    setErrors((prev) =>
+      prev.length ? prev.filter((er) => !er.startsWith('開始時間：') && !er.startsWith('結束時間')) : prev
+    );
+    const nextWarnings =
+      label === '待確認'
+        ? buildTimeConfirmWarnings('')
+        : clearTimeConfirmWarnings(value.diagnosticWarnings);
+    onChange({
+      ...value,
+      startTime: '',
+      customTimeLabel: label,
+      endTime: clearEndAlso ? '' : value.endTime,
+      customEndTimeLabel: undefined,
+      isTBD: true,
+      diagnosticWarnings: nextWarnings,
+      durationMinutes: undefined,
     });
   };
 
@@ -910,10 +1025,12 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   const startImmediateInvalid =
     parsedStart.status !== 'empty' &&
     parsedStart.status !== 'valid' &&
+    parsedStart.status !== 'tbd' &&
     (startRaw.trim().length >= 4 || /[^\d:：０-９\s]/.test(startRaw));
   const endImmediateInvalid =
     parsedEnd.status !== 'empty' &&
     parsedEnd.status !== 'valid' &&
+    parsedEnd.status !== 'tbd' &&
     (endRaw.trim().length >= 4 || /[^\d:：０-９\s]/.test(endRaw));
 
   const startInlineErr =
@@ -965,6 +1082,51 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       errs.push(`結束時間（${pE.hhmm}）要晚於開始時間（${pS.hhmm}）`);
       if (!firstBadFocus) firstBadFocus = endInputRef.current;
     }
+
+    // 自動收攏使用者已輸入但尚未按「＋加入」的地點、與會人員與攜帶物品，避免直接按儲存時遺漏修改
+    let effectiveLocations = [...value.locations];
+    if (area.trim() && spotInput.trim()) {
+      const fullSpot = placeText(area.trim(), spotInput.trim());
+      if (!effectiveLocations.includes(fullSpot)) effectiveLocations.push(fullSpot);
+    }
+    if (areaInput.trim()) {
+      const parsedArea = splitPlace(areaInput.trim());
+      if (parsedArea.area) {
+        const fullArea = placeText(parsedArea.area, parsedArea.spot);
+        if (!effectiveLocations.includes(fullArea)) effectiveLocations.push(fullArea);
+      }
+    }
+
+    let effectiveAttendees = [...(value.attendees || [])];
+    if (attDraftText.trim()) {
+      const extraAtt = splitMulti(attDraftText);
+      if (extraAtt.length > 0) {
+        effectiveAttendees = Array.from(new Set([...effectiveAttendees, ...extraAtt]));
+      }
+    }
+
+    let effectiveCarryItems = [...(value.carryItems || [])];
+    const pendingCarryName = (carryManual ? carryName : carrySel).trim();
+    const pendingCarryQty = carryQty.trim();
+    if (pendingCarryName && !pendingCarryQty) {
+      errs.push(`攜帶物品「${pendingCarryName}」請填寫數量，或清空物品欄後再儲存`);
+      setCarryErr('請填數量');
+      if (!firstBadFocus) firstBadFocus = document.getElementById(`${uid}-carry-qty`);
+    } else if (!pendingCarryName && pendingCarryQty) {
+      errs.push('攜帶物品已填數量，請選擇或輸入物品名稱');
+      setCarryErr('請選或輸入物品');
+      if (!firstBadFocus) {
+        firstBadFocus = document.getElementById(
+          carryManual && carryCatalog.length > 0 ? `${uid}-carry-new` : `${uid}-carry`
+        );
+      }
+    } else if (pendingCarryName && pendingCarryQty) {
+      const filteredCarry = effectiveCarryItems.filter(
+        (c) => (splitCarry(c)?.name ?? c.trim()) !== pendingCarryName
+      );
+      effectiveCarryItems = [...filteredCarry, formatCarry(pendingCarryName, pendingCarryQty)];
+    }
+
     if (value.needVehicle) {
       if (vehicles.length === 0) errs.push('派車：請選擇車號');
       vehicles.forEach((v, i) => {
@@ -984,18 +1146,46 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
     const cleanStart = pS.status === 'valid' ? pS.hhmm : '';
     const cleanEnd = pE.status === 'valid' ? pE.hhmm : '';
+    const customTimeLabel = pS.status === 'tbd' ? pS.label : undefined;
+    const customEndTimeLabel = cleanStart && pE.status === 'tbd' ? pE.label : undefined;
+    const nextWarnings =
+      cleanStart || cleanEnd || pS.status === 'empty' || (pS.status === 'tbd' && !pS.isUnconfirmed)
+        ? clearTimeConfirmWarnings(value.diagnosticWarnings)
+        : pS.status === 'tbd' && pS.isUnconfirmed
+          ? isTimeUnconfirmed(value) && value.diagnosticWarnings?.length
+            ? value.diagnosticWarnings
+            : buildTimeConfirmWarnings('')
+          : value.diagnosticWarnings;
+
     const f = finalizeItem({
       ...value,
+      locations: effectiveLocations,
+      attendees: effectiveAttendees,
+      carryItems: effectiveCarryItems,
       startTime: cleanStart,
       endTime: cleanEnd,
+      customTimeLabel,
+      customEndTimeLabel,
       isTBD: !cleanStart,
+      diagnosticWarnings: nextWarnings,
       durationMinutes: cleanStart && cleanEnd ? spanMinutes(cleanStart, cleanEnd) : undefined,
     });
     setSubmitting(true);
     try {
       await onSubmit(f);
+      setAreaInput('');
+      setSpotInput('');
+      setAttDraftText('');
+      setCarrySel('');
+      setCarryName('');
+      setCarryQty('');
+      setCarryErr('');
       rememberQuick(f);
       if (!templateOnly && saveAsTemplate) upsertSavedItem(buildSavedTemplate(f));
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? err.message : '網路或雲端同步失敗';
+      setErrors([`儲存失敗，請再試一次（${detail}）`]);
+      document.getElementById(`${uid}-errors`)?.focus();
     } finally {
       setSubmitting(false);
     }
@@ -1068,13 +1258,36 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       {/* 1 時間（起訖） */}
       <FieldCard num={1} label="時間（起訖）">
         <p id={`${uid}-time-hint`} className="text-xs text-slate-500">
-          直接用數字鍵盤輸入 4 碼（如 0830）或貼上 08:30；留空即為待定，兩欄可個別清空互不影響。
+          可輸入 4 碼（如 0830）或貼上 08:30；時間還沒確定也可直接選填「待定」或「待確認」先上表，並保留原本時間標示。
         </p>
+
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="時間尚未確定快速設定">
+          <span className="text-xs font-extrabold text-slate-700">時間還沒確定？</span>
+          {(['待定', '待確認'] as const).map((lbl) => {
+            const active = startRaw.trim() === lbl;
+            return (
+              <button
+                key={lbl}
+                type="button"
+                aria-pressed={active}
+                onClick={() => toggleUndeterminedTime(lbl)}
+                className={`inline-flex min-h-[42px] items-center gap-1 rounded-xl border px-3.5 text-sm font-extrabold transition ${
+                  active
+                    ? 'border-amber-600 bg-amber-500 text-slate-950 shadow-sm'
+                    : 'border-slate-300 bg-slate-50 text-slate-800 hover:border-amber-400 hover:bg-amber-50'
+                }`}
+              >
+                {active ? `✓ ${lbl}` : `設為「${lbl}」`}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="time-range-box">
           <div className="time-range-grid">
             <div className="min-w-0">
               <label htmlFor={`${uid}-start`} className={subLabelCls}>
-                開始（選填，留空＝待定）
+                開始（選填，可填 0830、待定、待確認）
               </label>
               <div className="flex items-center gap-1.5">
                 <input
@@ -1088,14 +1301,16 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                   autoCapitalize="none"
                   spellCheck={false}
                   enterKeyHint="next"
-                  maxLength={20}
+                  maxLength={30}
                   value={startRaw}
-                  placeholder="例：0830 或 08:30"
+                  placeholder="例：0830、待定、待確認"
                   onChange={(e) => handleStartRawChange(e.target.value)}
                   onBlur={() => {
                     setStartTouched(true);
                     if (parsedStart.status === 'valid' && startRaw !== parsedStart.hhmm) {
                       setStartRaw(parsedStart.hhmm);
+                    } else if (parsedStart.status === 'tbd' && startRaw !== parsedStart.label) {
+                      setStartRaw(parsedStart.label);
                     }
                   }}
                   aria-invalid={startInlineErr ? 'true' : 'false'}
@@ -1135,14 +1350,16 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                   autoCapitalize="none"
                   spellCheck={false}
                   enterKeyHint="next"
-                  maxLength={20}
+                  maxLength={30}
                   value={endRaw}
-                  placeholder="例：0930 或 09:30"
+                  placeholder="例：0930 或留空"
                   onChange={(e) => handleEndRawChange(e.target.value)}
                   onBlur={() => {
                     setEndTouched(true);
                     if (parsedEnd.status === 'valid' && endRaw !== parsedEnd.hhmm) {
                       setEndRaw(parsedEnd.hhmm);
+                    } else if (parsedEnd.status === 'tbd' && endRaw !== parsedEnd.label) {
+                      setEndRaw(parsedEnd.label);
                     }
                   }}
                   aria-invalid={endInlineErr ? 'true' : 'false'}
@@ -1418,6 +1635,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           id={`${uid}-att`}
           values={value.attendees || []}
           onChange={(next) => patch({ attendees: next })}
+          onDraftTextChange={setAttDraftText}
           placeholder="例：各單位公差*2、乙單位公差*9員、上士李大華"
           groupChips={groupChips}
           personChips={attChips}

@@ -117,6 +117,10 @@ export interface ScheduleItem {
   // ===== v3 統一欄位格式（時間、地點、主持長官、承辦人、與會人員、攜帶物品、是否派車、持續時間） =====
   // 主持長官 → host.rankName；承辦人 → convenor（rankName / unit / phone）
   kind?: ItemKind;            // 'meeting' 會議 | 'task' 行程
+  /** 時間尚未確定時保留使用者原本設定的時間標示（如「待定」、「待確認」、「時間待定」等） */
+  customTimeLabel?: string;
+  /** 開始時間已定但結束時間設為「待定」或「待確認」時保留結束時間標示 */
+  customEndTimeLabel?: string;
   durationMinutes?: number;   // 持續時間（分鐘），自動推算 endTime
   attendees?: string[];       // 與會人員
   carryItems?: string[];      // 攜帶物品
@@ -165,6 +169,8 @@ export interface ApprovedItemSnapshot {
   kind: ItemKind;
   startTime: string;
   endTime: string;
+  customTimeLabel?: string;
+  customEndTimeLabel?: string;
   timeLabel: string;
   unconfirmedRawTime: string;
   title: string;

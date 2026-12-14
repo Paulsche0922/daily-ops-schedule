@@ -89,6 +89,8 @@ export function cloneScheduleItemToDate(
     categoryIcon: deep.categoryIcon || KIND_META[kind].icon,
     startTime,
     endTime,
+    customTimeLabel: !hasValidStart && src.customTimeLabel?.trim() ? src.customTimeLabel.trim() : undefined,
+    customEndTimeLabel: !endTime && src.customEndTimeLabel?.trim() ? src.customEndTimeLabel.trim() : undefined,
     durationMinutes: u.durationMinutes ?? undefined,
     isTBD: !hasValidStart,
     sortOrder,

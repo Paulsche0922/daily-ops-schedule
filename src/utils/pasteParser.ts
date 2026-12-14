@@ -31,6 +31,7 @@ export interface ParsedEntry {
   endTime: string;
   timeOk: boolean;            // false → 待確認（或原文明寫時間待定）
   explicitTbd: boolean;       // 原文明寫「時間待定」
+  customTimeLabel?: string;   // 原文明確寫出的「待定」或「待確認」標示
   rawTime: string;            // 原文中的時間字樣（認不出時保留給使用者看）
   durationMinutes?: number;
   locations: string[];
@@ -496,12 +497,16 @@ function applySegment(d: Draft, seg: Segment, baseDate: string) {
         rest = v.slice(0, dm.index) + v.slice(dm.index + dm.length);
       }
       const tp = parseTimeText(rest);
-      if (!tp.ok && /^\s*(時間)?待定\s*$/.test(rest)) {
-        // 原文明寫「時間待定」→ 放到待定區即可（不是認不出來）
+      const explicitLabelMatch = !tp.ok
+        ? rest.trim().match(/^(時間待定|待定|時間未定|未定|時間待確認|待確認)$/)
+        : null;
+      if (explicitLabelMatch) {
+        const lbl = explicitLabelMatch[1];
         e.startTime = '';
         e.endTime = '';
         e.timeOk = false;
-        e.explicitTbd = true;
+        e.explicitTbd = !/確認/.test(lbl);
+        e.customTimeLabel = lbl;
         e.rawTime = '';
         d.timeSource = 'label';
         break;
@@ -605,13 +610,15 @@ function applyHeaderText(d: Draft, text: string, baseDate: string) {
     t = (t.slice(0, dm.index) + t.slice(dm.index + dm.length)).replace(WEEKDAY_RE, ' ');
   }
   if (d.timeSource !== 'label') {
-    const tbdMatch = t.trim().match(/^(?:(時間待定|待定)|(時間待確認|待確認))(?:\s+|$)/);
+    const tbdMatch = t.trim().match(/^(?:(時間待定|待定|時間未定|未定)|(時間待確認|待確認))(?:\s+|$)/);
     if (tbdMatch) {
+      const lbl = (tbdMatch[1] || tbdMatch[2] || '').trim();
       e.startTime = '';
       e.endTime = '';
       e.timeOk = false;
       e.explicitTbd = Boolean(tbdMatch[1]);
-      e.rawTime = tbdMatch[2] || '';
+      e.customTimeLabel = lbl || undefined;
+      e.rawTime = '';
       d.timeSource = 'header';
       t = t.trim().slice(tbdMatch[0].length);
     } else {
@@ -840,6 +847,7 @@ export function entryToScheduleItem(e: ParsedEntry, sortOrder: number): Schedule
     categoryIcon: KIND_META[e.kind].icon,
     title: e.title,
     startTime: e.timeOk ? e.startTime : '',
+    customTimeLabel: !e.timeOk && e.customTimeLabel ? e.customTimeLabel : undefined,
     isTBD: !e.timeOk,
     durationMinutes: e.durationMinutes,
     endTime: '',

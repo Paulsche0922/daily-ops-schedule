@@ -24,9 +24,9 @@ const TIME_TOKEN_RE =
 const MULTILINE_SIGNAL_RE =
   /(?:^|\n)\s*(?:[📋📌🎖👤👥🎒🚗📝🚩▫️▪️]|.*📍|(?:時間|地點|主持(?:人|長官)?|承辦(?:人)?|聯絡(?:人)?|與會(?:人員)?|參加(?:人員)?|攜帶(?:物品)?|派車|用車|集合點|集結上車|備註|注意事項)\s*[：:])/u;
 
-/** 判斷單行是否為「時間＋空白＋標題」的 LINE 簡訊首行（例：0750-0820 驗尿/BMI量體重） */
+/** 判斷單行是否為「時間＋空白＋標題」的 LINE 簡訊首行（例：0750-0820 驗尿/BMI量體重、待確認 專案會議） */
 const LINE_SPACE_HEADER_RE =
-  /^\s*(?:\d{1,2}[.、)）]\s*)?(?:待定|時間待定|\d{1,2}[:：]?\d{2}(?:\s*[-~～至到]\s*\d{1,2}[:：]?\d{2})?)\s+\S/u;
+  /^\s*(?:\d{1,2}[.、)）]\s*)?(?:待定|時間待定|待確認|時間待確認|未定|\d{1,2}[:：]?\d{2}(?:\s*[-~～至到]\s*\d{1,2}[:：]?\d{2})?)\s+\S/u;
 
 /** 判斷是否明確為舊版「時間/名稱/地點/...」斜線分隔格式 */
 function isLegacySlashFormat(trimmed: string): boolean {
@@ -45,12 +45,18 @@ function isLegacySlashFormat(trimmed: string): boolean {
   });
 }
 
-function parseTimeCol(raw: string): { matched: boolean; startTime: string; endTime: string; isTBD: boolean } {
+function parseTimeCol(raw: string): {
+  matched: boolean;
+  startTime: string;
+  endTime: string;
+  isTBD: boolean;
+  customTimeLabel?: string;
+} {
   const s = raw.trim();
   if (!s) return { matched: true, startTime: '', endTime: '', isTBD: true };
   const m = s.match(TIME_TOKEN_RE);
   if (!m) return { matched: false, startTime: '', endTime: '', isTBD: false };
-  if (m[1]) return { matched: true, startTime: '', endTime: '', isTBD: true };
+  if (m[1]) return { matched: true, startTime: '', endTime: '', isTBD: true, customTimeLabel: m[1] };
   const sh = Number(m[2]);
   const sm = Number(m[3]);
   if (sh > 23 || sm > 59) return { matched: false, startTime: '', endTime: '', isTBD: false };
@@ -139,12 +145,13 @@ export function parseSavedItemsPaste(text: string, dict: PersonalDictionary): Pa
         return;
       }
       const rawItem = entryToScheduleItem(entry, (idx + 1) * 10);
-      // 常用行程不需要保留「時間待確認」警告，未填時間一律視為「時間待定（帶入後再填）」
-      rawItem.diagnosticWarnings = [];
       if (!entry.timeOk) {
         rawItem.startTime = '';
         rawItem.endTime = '';
         rawItem.isTBD = true;
+        if (!rawItem.customTimeLabel) {
+          rawItem.diagnosticWarnings = [];
+        }
       }
       const enriched = enrichFromDict(rawItem, dict);
       ok.push(toTemplateWithIndex(enriched, idx, baseTs));
@@ -238,6 +245,7 @@ export function parseSavedItemsPaste(text: string, dict: PersonalDictionary): Pa
         endTime: timeInfo.isTBD
           ? ''
           : timeInfo.endTime || computeEndTime(timeInfo.startTime, durationMinutes),
+        customTimeLabel: timeInfo.isTBD ? timeInfo.customTimeLabel : undefined,
         durationMinutes,
         isTBD: timeInfo.isTBD,
         locations,

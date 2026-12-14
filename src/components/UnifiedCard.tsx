@@ -144,13 +144,15 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
 
   const compactTimeText = pendingTime
     ? pendingTime.isTBD || !pendingTime.startTime
-      ? '待定'
+      ? item.customTimeLabel?.trim() || '待定'
       : pendingTime.startTime
-    : isTimeUnconfirmed(item)
-      ? '待確認'
-      : u.timeLabel === '時間待定'
-        ? '待定'
-        : u.timeLabel;
+    : item.customTimeLabel?.trim()
+      ? u.timeLabel
+      : isTimeUnconfirmed(item)
+        ? '待確認'
+        : u.timeLabel === '時間待定'
+          ? '待定'
+          : u.timeLabel;
 
   const handleCopy = async () => {
     const ok = await copyText(

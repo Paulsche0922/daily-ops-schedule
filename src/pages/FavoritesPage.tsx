@@ -424,6 +424,8 @@ function templateToScheduledItem(tpl: SavedItemTemplate, targetDate: string, sor
     title: (cloned.title || tpl.name || '').trim(),
     startTime,
     endTime,
+    customTimeLabel: !hasStart && cloned.customTimeLabel?.trim() ? cloned.customTimeLabel.trim() : undefined,
+    customEndTimeLabel: !endTime && cloned.customEndTimeLabel?.trim() ? cloned.customEndTimeLabel.trim() : undefined,
     isTBD: !hasStart,
     locations: Array.isArray(cloned.locations) ? cloned.locations : [],
     attendees: Array.isArray(cloned.attendees) ? cloned.attendees : [],
@@ -431,7 +433,8 @@ function templateToScheduledItem(tpl: SavedItemTemplate, targetDate: string, sor
     vehicleGroups: Array.isArray(cloned.vehicleGroups) ? cloned.vehicleGroups : [],
     needVehicle: Boolean(cloned.needVehicle || (cloned.vehicleGroups && cloned.vehicleGroups.length > 0)),
     remark: cloned.remark || '',
-    diagnosticWarnings: [],
+    diagnosticWarnings:
+      !hasStart && Array.isArray(cloned.diagnosticWarnings) ? cloned.diagnosticWarnings : [],
     sortOrder,
     createdAt: now,
     updatedAt: now,

@@ -66,6 +66,8 @@ export function buildCanonicalSnapshot(item: ScheduleItem): ApprovedItemSnapshot
     kind: u.kind,
     startTime: u.startTime,
     endTime: u.endTime,
+    customTimeLabel: !u.startTime && item.customTimeLabel?.trim() ? item.customTimeLabel.trim() : undefined,
+    customEndTimeLabel: !u.endTime && item.customEndTimeLabel?.trim() ? item.customEndTimeLabel.trim() : undefined,
     timeLabel: u.timeLabel,
     unconfirmedRawTime: isTimeUnconfirmed(item) ? `UNCONFIRMED:${rawTimeOf(item)}` : '',
     title: cleanTitle,
@@ -83,12 +85,10 @@ export function buildCanonicalSnapshot(item: ScheduleItem): ApprovedItemSnapshot
   };
 }
 
-/** 計算單筆行程內容指紋（不含 sortOrder / updatedAt / lastChange 等內部欄位） */
+/** 計算單筆行程內容指紋（含時間標示，不含 sortOrder / updatedAt / lastChange 等內部欄位） */
 export function contentFingerprint(item: ScheduleItem): string {
   const s = buildCanonicalSnapshot(item);
-  const { timeLabel: _ignoreLabel, ...fingerprintCore } = s;
-  void _ignoreLabel;
-  return JSON.stringify(fingerprintCore);
+  return JSON.stringify(s);
 }
 
 export interface ScheduleItemDiffResult {
@@ -106,7 +106,12 @@ export function diffSnapshots(a: ApprovedItemSnapshot, b: ApprovedItemSnapshot):
     changedFields.push('類型');
     details.push(`${KIND_META[a.kind].label}→${KIND_META[b.kind].label}`);
   }
-  if (a.startTime !== b.startTime || a.endTime !== b.endTime || a.unconfirmedRawTime !== b.unconfirmedRawTime) {
+  if (
+    a.startTime !== b.startTime ||
+    a.endTime !== b.endTime ||
+    a.timeLabel !== b.timeLabel ||
+    a.unconfirmedRawTime !== b.unconfirmedRawTime
+  ) {
     changedFields.push('時間');
     details.push(`${a.timeLabel}→${b.timeLabel}`);
   }
@@ -198,6 +203,8 @@ export function reconstructCancelledItemFromSnapshot(
     categoryIcon: KIND_META[snap.kind].icon,
     startTime: snap.startTime,
     endTime: snap.endTime,
+    customTimeLabel: snap.customTimeLabel,
+    customEndTimeLabel: snap.customEndTimeLabel,
     isTBD: !snap.startTime,
     sortOrder,
     title: snap.title,

@@ -53,6 +53,8 @@ export function App() {
         )}
         {activeTab === 'add' && (
           <AddPage
+            selectedDate={boardDate}
+            onChangeDate={setBoardDate}
             onOpenFavorites={openFavorites}
             onGoBoard={(d) => {
               setBoardDate(d);
