@@ -2,23 +2,31 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-tw';
 import {
+  ArrowRight,
   Calendar,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
   Copy,
   Download,
   History,
+  KeyRound,
+  Lock,
+  LogOut,
   Plus,
   Printer,
   Save,
   Search,
   Share2,
+  ShieldAlert,
+  ShieldCheck,
   Star,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
+import { ApproverAuthModal, type ApproverModalMode } from '../components/ApproverAuthModal';
 import { CopyScheduleModal } from '../components/CopyScheduleModal';
 import { ModalDialog } from '../components/ModalDialog';
 import { PasteImportModal } from '../components/PasteImportModal';
@@ -27,19 +35,36 @@ import { RosterPanel } from '../components/RosterPanel';
 import { UnifiedCard } from '../components/UnifiedCard';
 import { buildSavedTemplate, UnifiedEditorModal } from '../components/UnifiedEditor';
 import { createDefaultScheduleDoc } from '../data/defaultSeeds';
+import { subscribeFirebaseMode } from '../lib/firebase';
+import {
+  getApprovalAuthSnapshot,
+  signOutApprover,
+  subscribeApprovalAuth,
+  type ApprovalAuthContext,
+} from '../services/approvalAuthService';
 import { upsertSavedItem } from '../services/personalDictService';
 import {
+  approveDailySchedule,
   batchSaveDayItems,
+  cancelOrDeleteScheduleItems,
+  moveScheduleItemToDate,
+  restoreCancelledScheduleItem,
   saveDailyScheduleDoc,
   subscribeDailySchedule,
   subscribeDateRangeSummaries,
   upsertScheduleItem,
   type DaySummaryBadge,
 } from '../services/storageService';
-import type { DailyScheduleDoc, ScheduleItem } from '../types/schedule';
+import type { DailyScheduleDoc, ItemChangeRecord, ScheduleItem } from '../types/schedule';
 import { copyText, downloadText, shareText } from '../utils/clipboard';
 import { setFavTargetDate, type FavReturn } from '../utils/favBridge';
 import { formatDailyScheduleToLine, formatLocationsSmart, stripDuplicateLeadingTime } from '../utils/lineFormatter';
+import {
+  buildEditChangeRecord,
+  computeDayApprovalView,
+  diffScheduleItems,
+  isItemHighlightedOnWeb,
+} from '../utils/scheduleDiff';
 import {
   dismissDeletedScheduleBatch,
   getDeletedScheduleBatches,
@@ -107,6 +132,9 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const [deletingItems, setDeletingItems] = useState(false);
   const [undoBatches, setUndoBatches] = useState<DeletedScheduleBatch[]>(() => getDeletedScheduleBatches());
   const [restoringUndo, setRestoringUndo] = useState(false);
+  const [authCtx, setAuthCtx] = useState<ApprovalAuthContext>(() => getApprovalAuthSnapshot());
+  const [approverModalMode, setApproverModalMode] = useState<ApproverModalMode | null>(null);
+  const [showHistoryLog, setShowHistoryLog] = useState(false);
   const selectAllDeleteRef = useRef<HTMLInputElement>(null);
   const step2CancelBtnRef = useRef<HTMLButtonElement>(null);
   const dateStripRef = useRef<HTMLDivElement>(null);
@@ -118,6 +146,17 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   } | null>(null);
 
   useEffect(() => subscribeScheduleUndo(() => setUndoBatches(getDeletedScheduleBatches())), []);
+  useEffect(() => {
+    const syncAuth = () => {
+      setAuthCtx(getApprovalAuthSnapshot());
+    };
+    const unsubAuth = subscribeApprovalAuth(syncAuth);
+    const unsubMode = subscribeFirebaseMode(syncAuth);
+    return () => {
+      unsubAuth();
+      unsubMode();
+    };
+  }, []);
 
   const toggleExpand = useCallback((id: string) => {
     setExpandedIds((prev) => {
@@ -134,6 +173,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     setDeleteSelectMode(false);
     setSelectedDeleteIds(new Set());
     setDeleteModal(null);
+    setApproverModalMode(null);
     rawChangeDate(d);
   };
 
@@ -186,17 +226,22 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
 
   useEffect(() => subscribeDateRangeSummaries(stripDates, setSummaries), [stripDates]);
 
-  /** 不設審核：所有未被退回且啟用的項目都直接上表，並依時間自動排序 */
-  const activeItems = useMemo(
-    () => sortByTime(items.filter((it) => it.isEnabled && it.reviewStatus !== 'rejected')),
-    [items]
+  const docForExport = dailyDoc || createDefaultScheduleDoc(selectedDate, 'open');
+  const approvalView = useMemo(
+    () => computeDayApprovalView(docForExport, items),
+    [docForExport, items]
   );
 
-  const meetingCount = activeItems.filter((it) => kindOf(it) === 'meeting').length;
+  /** 畫面上應顯示的完整項目（含有效項目＋核定後刪除保留之【取消】項目） */
+  const displayItems = approvalView.displayItems;
+  /** 尚未取消的有效項目（供新增／複製比對、刪除勾選與核定新版本計數） */
+  const activeItems = approvalView.liveActiveItems;
+
+  const meetingCount = displayItems.filter((it) => kindOf(it) === 'meeting').length;
 
   const visibleItems = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
-    return activeItems.filter((it) => {
+    return displayItems.filter((it) => {
       if (kindFilter !== 'all' && kindOf(it) !== kindFilter) return false;
       if (!kw) return true;
       const u = toUnified(it);
@@ -214,7 +259,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         .toLowerCase();
       return hay.includes(kw);
     });
-  }, [activeItems, kindFilter, keyword]);
+  }, [displayItems, kindFilter, keyword]);
 
   // 依時間分段
   const sections = useMemo(() => {
@@ -226,16 +271,46 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
       .filter((s) => s.list.length > 0);
   }, [visibleItems]);
 
-  const docForExport = dailyDoc || createDefaultScheduleDoc(selectedDate, 'open');
-  const exportItems = kindFilter === 'all' && !keyword.trim() ? activeItems : visibleItems;
+  const isFilteredView = kindFilter !== 'all' || Boolean(keyword.trim());
+  const exportItems = isFilteredView ? visibleItems : displayItems;
   const fullText = useMemo(
-    () => formatDailyScheduleToLine(docForExport, exportItems, { includePhone, compact: false }),
-    [docForExport, exportItems, includePhone]
+    () =>
+      formatDailyScheduleToLine(docForExport, isFilteredView ? visibleItems : items, {
+        includePhone,
+        compact: false,
+        ...(isFilteredView ? { allDayItems: items } : {}),
+      }),
+    [docForExport, isFilteredView, visibleItems, items, includePhone]
   );
 
   const flash = (msg: string) => {
     setExportMsg(msg);
     window.setTimeout(() => setExportMsg(''), 2600);
+  };
+
+  const handleRequestApprove = () => {
+    if (pending) {
+      flash('⚠️ 請先將拖曳調整「存檔」或「復原」後再執行核定');
+      return;
+    }
+    setApproverModalMode(authCtx.canApprove ? 'confirm_approve' : 'login_and_approve');
+  };
+
+  const handleApproveConfirmed = async (approverName: string) => {
+    const wasReapprove = Boolean(docForExport.approval);
+    const nextDoc = await approveDailySchedule(selectedDate, approverName);
+    const ver = nextDoc.approval?.version ?? 1;
+    const by = nextDoc.approval?.approvedByName || approverName;
+    flash(
+      wasReapprove
+        ? `✅ 已由「${by}」重新核定（第 ${ver} 版），已清除【RENEW】與本輪標記，LINE 已標示「已核定」`
+        : `✅ 已由「${by}」核定本日工管表，LINE 訊息已標示「已核定」`
+    );
+  };
+
+  const handleSignOutApprover = async () => {
+    await signOutApprover();
+    flash('🔒 已登出審核身分，一般人仍可免登入填寫與修改');
   };
 
   const handleCopyAll = async () => {
@@ -251,24 +326,24 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   };
 
   // ───────── 拖曳調整先後／時段 ─────────
-  const dragEnabled = !deleteSelectMode && kindFilter === 'all' && !keyword.trim() && activeItems.length > 0;
-  const itemById = useMemo(() => new Map(activeItems.map((it) => [it.id, it])), [activeItems]);
+  const dragEnabled = !deleteSelectMode && kindFilter === 'all' && !keyword.trim() && displayItems.length > 0;
+  const itemById = useMemo(() => new Map(displayItems.map((it) => [it.id, it])), [displayItems]);
 
   const baseTokens = useMemo<ReorderToken[]>(() => {
     const arr: ReorderToken[] = [];
     SECTION_ORDER.forEach((sec) => {
       arr.push({ kind: 'anchor', sec });
-      activeItems.filter((it) => sectionOf(it) === sec).forEach((it) => arr.push({ kind: 'item', id: it.id }));
+      displayItems.filter((it) => sectionOf(it) === sec).forEach((it) => arr.push({ kind: 'item', id: it.id }));
     });
     return arr;
-  }, [activeItems]);
+  }, [displayItems]);
 
   /** 拖曳中的順序：以 pending 為主，並同步別人剛新增／刪除的項目 */
   const tokens = useMemo<ReorderToken[]>(() => {
     if (!pending) return baseTokens;
     const arr = pending.tokens.filter((t) => t.kind === 'anchor' || itemById.has(t.id));
     const present = new Set(arr.flatMap((t) => (t.kind === 'item' ? [t.id] : [])));
-    activeItems.forEach((it) => {
+    displayItems.forEach((it) => {
       if (present.has(it.id)) return;
       const sec = sectionOf(it);
       const nextAnchor = arr.findIndex(
@@ -277,7 +352,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
       arr.splice(nextAnchor === -1 ? arr.length : nextAnchor, 0, { kind: 'item', id: it.id });
     });
     return arr;
-  }, [pending, baseTokens, itemById, activeItems]);
+  }, [pending, baseTokens, itemById, displayItems]);
 
   const slotOf = useCallback(
     (id: string): SlotTime => {
@@ -379,10 +454,10 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     flash(`↕️ ${msg}（請按下方「存檔」生效）`);
   };
 
-  const allExpanded = activeItems.length > 0 && activeItems.every((it) => expandedIds.has(it.id));
+  const allExpanded = displayItems.length > 0 && displayItems.every((it) => expandedIds.has(it.id));
   const toggleExpandAll = () => {
     if (allExpanded) setExpandedIds(new Set());
-    else setExpandedIds(new Set(activeItems.map((it) => it.id)));
+    else setExpandedIds(new Set(displayItems.map((it) => it.id)));
   };
 
   const updatePendingTime = (id: string, next: SlotTime) =>
@@ -392,34 +467,73 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     if (!pending) return;
     setSavingOrder(true);
     try {
+      const persistedIds = new Set(items.map((x) => x.id));
+      const prevOrder = displayItems.map((it) => it.id);
       const order = tokens.flatMap((t) => (t.kind === 'item' ? [t.id] : []));
+      const orderActuallyChanged = prevOrder.join(',') !== order.join(',');
       const now = Date.now();
       const changed: ScheduleItem[] = [];
+      let realChangedCount = 0;
+
       order.forEach((id, i) => {
+        if (!persistedIds.has(id)) return;
         const it = itemById.get(id);
-        if (!it) return;
+        if (!it || it.cancelledAfterApproval) return;
         const sortOrder = (i + 1) * 10;
         const moved = pending.moved.includes(id);
-        if (!moved && it.sortOrder === sortOrder) return;
-        let next: ScheduleItem = { ...it, sortOrder, updatedAt: now };
-        if (moved) {
-          const t = pending.times[id] || slotOf(id);
-          const dur = toUnified(it).durationMinutes;
-          const timed = !t.isTBD && isHHMM(t.startTime);
-          next = {
-            ...next,
-            startTime: timed ? t.startTime : '',
-            isTBD: !timed,
-            endTime: timed ? computeEndTime(t.startTime, dur) : '',
-            durationMinutes: dur ?? undefined,
-            diagnosticWarnings: timed ? clearTimeConfirmWarnings(it.diagnosticWarnings) : it.diagnosticWarnings || [],
-          };
+
+        if (!moved) {
+          if (orderActuallyChanged && it.sortOrder !== sortOrder) {
+            changed.push({ ...it, sortOrder });
+          }
+          return;
         }
-        changed.push(next);
+
+        const t = pending.times[id] || slotOf(id);
+        const dur = toUnified(it).durationMinutes;
+        const timed = !t.isTBD && isHHMM(t.startTime);
+        const candidate: ScheduleItem = {
+          ...it,
+          sortOrder,
+          startTime: timed ? t.startTime : '',
+          isTBD: !timed,
+          endTime: timed ? computeEndTime(t.startTime, dur) : '',
+          durationMinutes: dur ?? undefined,
+          diagnosticWarnings: timed ? clearTimeConfirmWarnings(it.diagnosticWarnings) : it.diagnosticWarnings || [],
+        };
+
+        const diff = diffScheduleItems(it, candidate);
+        const posChanged = orderActuallyChanged && prevOrder.indexOf(id) !== i;
+
+        if (!diff.changed && !posChanged) {
+          return;
+        }
+
+        realChangedCount += 1;
+        const rec: ItemChangeRecord = diff.changed
+          ? buildEditChangeRecord(diff, now)
+          : {
+              id: `chg-${now}-${Math.random().toString(36).slice(2, 6)}`,
+              at: now,
+              kind: 'reordered',
+              label: '調整時段／同日順序',
+            };
+
+        changed.push({
+          ...candidate,
+          lastChange: rec,
+          changeHistory: [rec, ...(it.changeHistory || [])].slice(0, 30),
+          updatedAt: now,
+        });
       });
-      if (changed.length) await batchSaveDayItems(selectedDate, changed);
+
       setPending(null);
-      flash(`✅ 已存檔 ${pending.moved.length} 筆調整，網頁與 LINE／簡訊輸出順序已同步`);
+      if (realChangedCount === 0) {
+        flash('ℹ️ 時間與順序皆未變動，未標記異動');
+        return;
+      }
+      if (changed.length) await batchSaveDayItems(selectedDate, changed);
+      flash(`✅ 已存檔 ${realChangedCount} 筆調整，網頁與 LINE／簡訊輸出順序已同步`);
     } catch {
       flash('❌ 存檔失敗，請檢查網路後再按一次存檔');
     } finally {
@@ -450,7 +564,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     go();
   };
 
-  // ───────── 刪除行程／多選刪除＋防誤刪連續 2 次確認行程 ─────────
+  // ───────── 刪除行程／多選刪除＋防誤刪連續 2 次確認行程（核定後刪除自動保留【取消】標示） ─────────
   useEffect(() => {
     const validIds = new Set(activeItems.map((it) => it.id));
     setSelectedDeleteIds((prev) => {
@@ -462,22 +576,27 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     }
   }, [activeItems]);
 
+  const deletableVisibleItems = useMemo(
+    () => visibleItems.filter((it) => !it.cancelledAfterApproval),
+    [visibleItems]
+  );
+
   const selectedItemsForDelete = useMemo(
     () => activeItems.filter((it) => selectedDeleteIds.has(it.id)),
     [activeItems, selectedDeleteIds]
   );
 
   const visibleSelectedCount = useMemo(
-    () => visibleItems.filter((it) => selectedDeleteIds.has(it.id)).length,
-    [visibleItems, selectedDeleteIds]
+    () => deletableVisibleItems.filter((it) => selectedDeleteIds.has(it.id)).length,
+    [deletableVisibleItems, selectedDeleteIds]
   );
-  const allVisibleSelected = visibleItems.length > 0 && visibleSelectedCount === visibleItems.length;
+  const allVisibleSelected = deletableVisibleItems.length > 0 && visibleSelectedCount === deletableVisibleItems.length;
 
   useEffect(() => {
     const el = selectAllDeleteRef.current;
     if (!el) return;
-    el.indeterminate = visibleSelectedCount > 0 && visibleSelectedCount < visibleItems.length;
-  }, [visibleSelectedCount, visibleItems.length, deleteSelectMode]);
+    el.indeterminate = visibleSelectedCount > 0 && visibleSelectedCount < deletableVisibleItems.length;
+  }, [visibleSelectedCount, deletableVisibleItems.length, deleteSelectMode]);
 
   useEffect(() => {
     if (deleteModal?.step === 2) {
@@ -525,9 +644,9 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     setSelectedDeleteIds((prev) => {
       const next = new Set(prev);
       if (allVisibleSelected) {
-        visibleItems.forEach((it) => next.delete(it.id));
+        deletableVisibleItems.forEach((it) => next.delete(it.id));
       } else {
-        visibleItems.forEach((it) => next.add(it.id));
+        deletableVisibleItems.forEach((it) => next.add(it.id));
       }
       return next;
     });
@@ -545,6 +664,16 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     openDeleteConfirm([it]);
   };
 
+  const handleRestoreCancelled = async (it: ScheduleItem) => {
+    const cleanTitle = stripDuplicateLeadingTime(it.title, it.startTime, it.endTime) || it.title;
+    try {
+      await restoreCancelledScheduleItem(it);
+      flash(`↩ 已恢復「${cleanTitle}」，移除【取消】標示`);
+    } catch {
+      flash('❌ 恢復失敗，請檢查網路後重試');
+    }
+  };
+
   const executeConfirmedDelete = async () => {
     if (!deleteModal || deleteModal.items.length === 0 || deletingItems) return;
     const targets = deleteModal.items;
@@ -552,7 +681,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     const idSet = new Set(ids);
     setDeletingItems(true);
     try {
-      await batchSaveDayItems(selectedDate, [], ids);
+      const res = await cancelOrDeleteScheduleItems(selectedDate, ids);
       pushDeletedScheduleBatch(selectedDate, targets);
       setExpandedIds((prev) => {
         const next = new Set(prev);
@@ -577,11 +706,19 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
       exitDeleteMode();
       const firstClean =
         stripDuplicateLeadingTime(targets[0].title, targets[0].startTime, targets[0].endTime) || targets[0].title;
-      flash(
-        targets.length === 1
-          ? `🗑 已刪除「${firstClean}」（誤刪可點上方「回復刪除」復原）`
-          : `🗑 已批次刪除 ${targets.length} 筆行程（誤刪可點上方「回復刪除」復原）`
-      );
+      if (res.cancelledCount > 0) {
+        flash(
+          res.cancelledCount === 1
+            ? `🚫 已將「${firstClean}」標示為【取消】並反白保留於工管表與 LINE（誤刪可點「回復刪除」復原）`
+            : `🚫 已將 ${res.cancelledCount} 筆已核定行程標示為【取消】保留於工管表與 LINE`
+        );
+      } else {
+        flash(
+          targets.length === 1
+            ? `🗑 已刪除「${firstClean}」（誤刪可點上方「回復刪除」復原）`
+            : `🗑 已批次刪除 ${targets.length} 筆行程（誤刪可點上方「回復刪除」復原）`
+        );
+      }
     } catch {
       flash('❌ 刪除失敗，請檢查網路後再試一次');
     } finally {
@@ -643,20 +780,57 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   };
 
   const filterBtns: { id: KindFilter; label: string }[] = [
-    { id: 'all', label: `全部 ${activeItems.length}` },
+    { id: 'all', label: `全部 ${displayItems.length}` },
     { id: 'meeting', label: `📌 會議 ${meetingCount}` },
-    { id: 'task', label: `📋 行程 ${activeItems.length - meetingCount}` },
+    { id: 'task', label: `📋 行程 ${displayItems.length - meetingCount}` },
   ];
 
   const latestUndo = undoBatches[0] || null;
+  const approvalHistoryList = docForExport.approvalHistory || [];
+  const allDepartureNotices = docForExport.departureNotices || [];
+  const itemHistoricalChanges = useMemo(
+    () =>
+      displayItems
+        .flatMap((it) => {
+          const u = toUnified(it);
+          const cleanTitle =
+            (stripDuplicateLeadingTime(it.title || '', u.startTime, u.endTime) || it.title || '未命名').trim();
+          const recs =
+            it.changeHistory && it.changeHistory.length > 0 ? it.changeHistory : it.lastChange ? [it.lastChange] : [];
+          return recs.map((rec) => ({
+            key: `${it.id}-${rec.id}`,
+            title: cleanTitle,
+            timeLabel: u.timeLabel,
+            rec,
+          }));
+        })
+        .sort((a, b) => b.rec.at - a.rec.at),
+    [displayItems]
+  );
+  const hasAnyHistory =
+    approvalHistoryList.length > 0 || allDepartureNotices.length > 0 || itemHistoricalChanges.length > 0;
+  const editingIsExisting = Boolean(editing && items.some((it) => it.id === editing.id));
 
   return (
     <div className="space-y-3 pb-28 md:pb-10">
       {/* 日期列 */}
       <section className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-card print:border-0 print:shadow-none">
-        <div className="flex flex-wrap items-center justify-start gap-2.5 sm:gap-4">
-          <h1 className="text-lg font-extrabold text-slate-900 sm:text-xl">
-            {dayjs(selectedDate).format('YYYY/MM/DD（dd）')} 工管表
+        <div className="flex flex-wrap items-center justify-start gap-2.5 sm:gap-3">
+          <h1 className="flex flex-wrap items-center gap-2 text-lg font-extrabold text-slate-900 sm:text-xl">
+            <span>{dayjs(selectedDate).format('YYYY/MM/DD（dd）')} 工管表</span>
+            {approvalView.state === 'approved' ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-extrabold text-white">
+                ✅ 已核定{approvalView.approval?.approvedByName ? `（${approvalView.approval.approvedByName}）` : ''}
+              </span>
+            ) : approvalView.state === 'renew' ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-slate-900 px-2.5 py-0.5 text-xs font-extrabold text-amber-300 ring-2 ring-amber-400">
+                【RENEW】核定後有異動
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-bold text-slate-700">
+                尚未核定
+              </span>
+            )}
           </h1>
           <div className="flex items-center gap-2 print:hidden">
             {selectedDate !== todayStr && (
@@ -728,6 +902,218 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             </span>
           </button>
         </div>
+      </section>
+
+      {/* 整日核定狀態與「已核定／重新核定」操作卡（一般人免登入填改，僅審核人輸入密碼審核） */}
+      <section
+        aria-label="整日核定狀態"
+        className={`space-y-3 rounded-2xl border-2 p-3.5 shadow-card print:hidden ${
+          approvalView.state === 'approved'
+            ? 'border-emerald-400 bg-emerald-50/80'
+            : approvalView.state === 'renew'
+              ? 'border-slate-900 bg-amber-50/90'
+              : 'border-slate-200 bg-white'
+        }`}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            {approvalView.state === 'approved' && approvalView.approval ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1 text-xs font-extrabold text-white">
+                    <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                    已核定（第 {approvalView.approval.version} 版）
+                  </span>
+                  <span className="text-xs font-extrabold text-emerald-950">
+                    最後審核人：{approvalView.approval.approvedByName}（
+                    {dayjs(approvalView.approval.approvedAt).format('YYYY/MM/DD HH:mm')}｜共{' '}
+                    {approvalView.approval.itemCount} 項）
+                  </span>
+                </div>
+                <p className="text-xs font-semibold text-emerald-900">
+                  LINE 訊息已標示「【已核定】」。一般人仍可免登入新增、修改或刪除行程；一旦有異動將顯示【RENEW】，並把新增【NEW】、修改【更新】與刪除【取消】反白標清楚。
+                </p>
+              </>
+            ) : approvalView.state === 'renew' && approvalView.approval ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-extrabold text-amber-300 ring-1 ring-amber-400">
+                    <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+                    【RENEW】核定後有異動
+                  </span>
+                  <span className="text-xs font-extrabold text-slate-900">
+                    {[
+                      approvalView.newCount > 0 ? `【NEW】新增 ${approvalView.newCount} 筆` : '',
+                      approvalView.updatedCount > 0 ? `【更新】修改 ${approvalView.updatedCount} 筆` : '',
+                      approvalView.cancelledCount > 0 ? `【取消】刪除 ${approvalView.cancelledCount} 筆` : '',
+                      approvalView.reorderedAfterApproval && approvalView.updatedCount === 0 ? '順序異動' : '',
+                    ]
+                      .filter(Boolean)
+                      .join('、')}
+                  </span>
+                  <span className="text-xs font-bold text-amber-950">
+                    （原最後審核人：{approvalView.approval.approvedByName}｜第 {approvalView.approval.version} 版）
+                  </span>
+                </div>
+                <p className="text-xs font-semibold text-amber-950">
+                  網頁已將異動項目反白標示，刪除項目亦保留【取消】標示不直接消失；LINE 訊息同步標示【RENEW】與各項異動。審核人確認後可再點「已核定」更新核定。
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-slate-200 px-2.5 py-1 text-xs font-extrabold text-slate-800">
+                    尚未核定
+                  </span>
+                  <span className="text-xs font-bold text-slate-700">
+                    一般人免登入即可直接填寫、修改與刪除（目前共 {activeItems.length} 項）
+                  </span>
+                </div>
+                <p className="text-xs font-semibold text-slate-600">
+                  只有審核人需要點選「已核定」輸入密碼審核，系統會記錄最後審核人，並在 LINE 訊息標示「【已核定】」。
+                </p>
+              </>
+            )}
+          </div>
+
+          <div className="w-full shrink-0 sm:w-auto">
+            {approvalView.state === 'approved' ? (
+              <div className="inline-flex min-h-[46px] w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-600 bg-white px-4 text-sm font-extrabold text-emerald-900 sm:w-auto">
+                <CheckCircle2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                當下版本已核定
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleRequestApprove}
+                className={`inline-flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-xl px-4 text-sm font-extrabold shadow-sm transition sm:w-auto ${
+                  approvalView.state === 'renew'
+                    ? 'bg-slate-900 text-amber-300 ring-2 ring-amber-400 hover:bg-slate-800'
+                    : 'bg-emerald-700 text-white hover:bg-emerald-800'
+                }`}
+              >
+                <Lock className="h-4 w-4" aria-hidden="true" />
+                {approvalView.state === 'renew' ? '已核定（重新核定・消除【RENEW】）' : '已核定'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {authCtx.authenticated && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-300 bg-white/90 px-3 py-2 text-xs">
+            <span className="font-extrabold text-slate-800">
+              🔐 目前已登入審核身分{authCtx.approverName ? `（預設審核人：${authCtx.approverName}）` : ''}
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setApproverModalMode('change_password')}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 font-bold text-slate-700 hover:bg-slate-100"
+              >
+                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                修改審核密碼
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSignOutApprover()}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 font-bold text-slate-700 hover:bg-slate-100"
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                登出審核
+              </button>
+            </div>
+          </div>
+        )}
+
+        {hasAnyHistory && (
+          <div className="border-t border-slate-200/80 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowHistoryLog((v) => !v)}
+              aria-expanded={showHistoryLog}
+              className="inline-flex min-h-[38px] items-center gap-1.5 text-xs font-extrabold text-slate-800 hover:text-slate-950"
+            >
+              <History className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {showHistoryLog ? '收合' : '查看'}核定與異動歷史紀錄（核定 {approvalHistoryList.length} 次｜移出{' '}
+                {allDepartureNotices.length} 筆｜項目異動 {itemHistoricalChanges.length} 筆）
+              </span>
+              {showHistoryLog ? (
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+
+            {showHistoryLog && (
+              <div className="mt-2 space-y-2.5 rounded-xl border border-slate-200 bg-white p-3 text-xs">
+                {approvalHistoryList.length > 0 && (
+                  <div>
+                    <h2 className="font-extrabold text-slate-900">📜 歷次整日核定紀錄</h2>
+                    <ul className="mt-1 space-y-1.5">
+                      {approvalHistoryList.map((h) => (
+                        <li key={`ap-v${h.version}-${h.approvedAt}`} className="rounded-lg bg-slate-50 p-2">
+                          <div className="font-bold text-slate-900">
+                            第 {h.version} 版｜{dayjs(h.approvedAt).format('MM/DD HH:mm')}｜最後審核人：{h.approvedByName}｜共{' '}
+                            {h.itemCount} 項
+                          </div>
+                          {h.resolvedChangesSummary.length > 0 && (
+                            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-600">
+                              {h.resolvedChangesSummary.map((line, idx) => (
+                                <li key={idx}>{line}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {allDepartureNotices.length > 0 && (
+                  <div>
+                    <h2 className="font-extrabold text-slate-900">📤 本日移出紀錄</h2>
+                    <ul className="mt-1 space-y-1">
+                      {allDepartureNotices.map((dep) => (
+                        <li key={dep.id} className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-slate-700">
+                          <span className="font-mono font-bold text-slate-900">
+                            {dayjs(dep.movedAt).format('MM/DD HH:mm')}
+                          </span>
+                          {' — '}
+                          <strong>
+                            {KIND_META[dep.kind].icon} {dep.timeLabel} {dep.title}
+                          </strong>{' '}
+                          已移至 {dayjs(dep.toDate).format('YYYY/MM/DD（dd）')}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {itemHistoricalChanges.length > 0 && (
+                  <div>
+                    <h2 className="font-extrabold text-slate-900">🕓 項目歷次異動紀錄</h2>
+                    <ul className="mt-1 space-y-1">
+                      {itemHistoricalChanges.slice(0, 20).map((entry) => (
+                        <li key={entry.key} className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-slate-700">
+                          <span className="font-mono font-bold text-slate-900">
+                            {dayjs(entry.rec.at).format('MM/DD HH:mm')}
+                          </span>
+                          {' — '}
+                          <strong>
+                            {entry.timeLabel} {entry.title}
+                          </strong>
+                          ：{entry.rec.label}
+                          {entry.rec.detail ? `（${entry.rec.detail}）` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* 一鍵輸出 */}
@@ -864,7 +1250,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             貼上別人整理好的會議／行程訊息
           </button>
         </div>
-        {activeItems.length > 0 && (
+        {displayItems.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <p className="min-w-0 flex-1 text-xs text-slate-500">
               {deleteSelectMode
@@ -892,19 +1278,21 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                   </>
                 )}
               </button>
-              <button
-                type="button"
-                onClick={toggleDeleteMode}
-                aria-pressed={deleteSelectMode}
-                className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border px-3 text-xs font-extrabold transition ${
-                  deleteSelectMode
-                    ? 'border-red-600 bg-red-600 text-white hover:bg-red-700'
-                    : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-                }`}
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                {deleteSelectMode ? '結束刪除模式' : '刪除行程／多選刪除'}
-              </button>
+              {(activeItems.length > 0 || deleteSelectMode) && (
+                <button
+                  type="button"
+                  onClick={toggleDeleteMode}
+                  aria-pressed={deleteSelectMode}
+                  className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border px-3 text-xs font-extrabold transition ${
+                    deleteSelectMode
+                      ? 'border-red-600 bg-red-600 text-white hover:bg-red-700'
+                      : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                  }`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  {deleteSelectMode ? '結束刪除模式' : '刪除行程／多選刪除'}
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -959,7 +1347,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                   type="checkbox"
                   checked={allVisibleSelected}
                   onChange={toggleSelectAllVisible}
-                  disabled={visibleItems.length === 0}
+                  disabled={deletableVisibleItems.length === 0}
                   className="h-5 w-5 cursor-pointer accent-red-600 disabled:cursor-not-allowed disabled:opacity-50"
                 />
                 <span>
@@ -979,6 +1367,49 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             </div>
           )}
         </div>
+      )}
+
+      {/* 原日期移出異動提示（持久化於原日期主檔，重新整理仍清楚顯示） */}
+      {approvalView.activeDepartures.length > 0 && (
+        <section
+          aria-label="原日期移出異動提示"
+          className="space-y-2 rounded-2xl border-2 border-indigo-300 bg-indigo-50/85 p-3.5 text-slate-900 shadow-card print:hidden"
+        >
+          <div className="flex items-center gap-2 text-sm font-extrabold text-indigo-950">
+            <span>📤 本日移出異動提示（共 {approvalView.activeDepartures.length} 筆）</span>
+          </div>
+          <ul className="space-y-2">
+            {approvalView.activeDepartures.map((dep) => (
+              <li
+                key={dep.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-white p-2.5 text-xs"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5 font-extrabold text-indigo-900">
+                    <span className="rounded-md bg-indigo-700 px-1.5 py-0.5 text-[11px] text-white">移出異動</span>
+                    <span className="font-mono text-slate-700">
+                      🕒 {dayjs(dep.movedAt).format('MM/DD HH:mm')}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-emerald-800">
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      已移到 {dayjs(dep.toDate).format('YYYY/MM/DD（dd）')}
+                    </span>
+                  </div>
+                  <p className="text-sm font-extrabold text-slate-900">
+                    {KIND_META[dep.kind].icon} {dep.timeLabel} {dep.title}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onChangeDate(dep.toDate)}
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-indigo-400 bg-indigo-50 px-3 text-xs font-extrabold text-indigo-950 hover:bg-indigo-100"
+                >
+                  前往 {dayjs(dep.toDate).format('MM/DD')} 查看
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {/* 依時間自動排序、分段排版 */}
@@ -1041,6 +1472,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
               const moved = pending?.moved.includes(id);
               const slot = slotOf(id);
               const curSec = sectionOfInTokens(id);
+              const postTag = approvalView.itemTags[it.id];
+              const isHighlighted = isItemHighlightedOnWeb(it, docForExport, postTag);
               return (
                 <UnifiedCard
                   item={it}
@@ -1053,6 +1486,11 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                   onStepOrder={(dir) => handleStepOrder(id, dir)}
                   canMoveUp={tokenIdx > 1}
                   canMoveDown={tokenIdx < tokens.length - 1}
+                  postApprovalTag={postTag}
+                  postApprovalChangeNote={approvalView.itemChangeNotes[it.id]}
+                  highlighted={isHighlighted}
+                  activeChange={it.lastChange}
+                  onRestoreCancelled={handleRestoreCancelled}
                   pendingTime={
                     moved
                       ? {
@@ -1064,7 +1502,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                       : undefined
                   }
                   onEdit={(x) => {
-                    setEditorTitle('✏️ 編輯行程');
+                    setEditorTitle(kindOf(x) === 'meeting' ? '✏️ 編輯會議' : '✏️ 編輯行程');
                     setEditing(x);
                   }}
                   onDelete={handleDelete}
@@ -1076,9 +1514,9 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         ) : sections.length === 0 ? (
           <div className="space-y-2 rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center">
             <p className="text-base font-bold text-slate-600">
-              {activeItems.length > 0 ? '沒有符合篩選條件的行程' : '這一天還沒有行程'}
+              {displayItems.length > 0 ? '沒有符合篩選條件的行程' : '這一天還沒有行程'}
             </p>
-            {activeItems.length === 0 && (
+            {displayItems.length === 0 && (
               <p className="text-xs font-semibold text-slate-500 print:hidden">
                 可點上方日期列的「從其他日期複製行程」、「從常用行程多選上表」或右下角「＋新增」加入行程。
               </p>
@@ -1091,24 +1529,33 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                 <span className="rounded-lg bg-slate-800 px-2.5 py-0.5 text-white">{SECTION_META[sec].label}</span>
                 <span className="text-slate-500">{list.length} 項</span>
               </h2>
-              {list.map((it) => (
-                <UnifiedCard
-                  key={it.id}
-                  item={it}
-                  includePhone={includePhone}
-                  expanded={expandedIds.has(it.id)}
-                  onToggleExpand={() => toggleExpand(it.id)}
-                  selectMode={deleteSelectMode}
-                  selected={selectedDeleteIds.has(it.id)}
-                  onToggleSelect={() => toggleDeleteSelect(it.id)}
-                  onEdit={(x) => {
-                    setEditorTitle('✏️ 編輯行程');
-                    setEditing(x);
-                  }}
-                  onDelete={handleDelete}
-                  onSaveFavorite={handleSaveFavorite}
-                />
-              ))}
+              {list.map((it) => {
+                const postTag = approvalView.itemTags[it.id];
+                const isHighlighted = isItemHighlightedOnWeb(it, docForExport, postTag);
+                return (
+                  <UnifiedCard
+                    key={it.id}
+                    item={it}
+                    includePhone={includePhone}
+                    expanded={expandedIds.has(it.id)}
+                    onToggleExpand={() => toggleExpand(it.id)}
+                    selectMode={deleteSelectMode}
+                    selected={selectedDeleteIds.has(it.id)}
+                    onToggleSelect={() => toggleDeleteSelect(it.id)}
+                    postApprovalTag={postTag}
+                    postApprovalChangeNote={approvalView.itemChangeNotes[it.id]}
+                    highlighted={isHighlighted}
+                    activeChange={it.lastChange}
+                    onRestoreCancelled={handleRestoreCancelled}
+                    onEdit={(x) => {
+                      setEditorTitle(kindOf(x) === 'meeting' ? '✏️ 編輯會議' : '✏️ 編輯行程');
+                      setEditing(x);
+                    }}
+                    onDelete={handleDelete}
+                    onSaveFavorite={handleSaveFavorite}
+                  />
+                );
+              })}
             </div>
           ))
         )}
@@ -1174,11 +1621,59 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         title={editorTitle}
         submitLabel="💾 儲存（直接上表）"
         onClose={() => setEditing(null)}
+        onMoveToDate={
+          editingIsExisting && editing
+            ? async (targetDate) => {
+                const wasApprovedItem = Boolean(
+                  docForExport.approval && editing.id in docForExport.approval.itemFingerprints
+                );
+                const { notice } = await moveScheduleItemToDate({
+                  sourceItem: editing,
+                  targetDate,
+                });
+                setEditing(null);
+                flash(
+                  wasApprovedItem
+                    ? `📅 已將「${notice.title}」移到 ${dayjs(targetDate).format('MM/DD')}（保留原時間 ${notice.timeLabel}，原核定日已保留【取消】反白標示）`
+                    : `📅 已將「${notice.title}」移到 ${dayjs(targetDate).format('MM/DD')}（保留原時間 ${notice.timeLabel}，原日期已留移出提示）`
+                );
+              }
+            : undefined
+        }
         onSave={async (f) => {
-          const isNew = !items.some((it) => it.id === f.id);
-          await upsertScheduleItem(isNew ? { ...f, sortOrder: nextSortOrder(items) } : f);
-          flash(`✅ 已儲存「${f.title}」，已自動依時間排入工管表`);
+          const existing = items.find((it) => it.id === f.id);
+          if (!existing) {
+            await upsertScheduleItem({ ...f, sortOrder: nextSortOrder(items) });
+            flash(`✅ 已新增「${f.title}」，已自動依時間排入工管表`);
+            return;
+          }
+          const diff = diffScheduleItems(existing, f);
+          if (!diff.changed) {
+            flash('ℹ️ 內容未變更，未標記異動');
+            return;
+          }
+          const now = Date.now();
+          const rec = buildEditChangeRecord(diff, now);
+          await upsertScheduleItem({
+            ...f,
+            lastChange: rec,
+            changeHistory: [rec, ...(existing.changeHistory || [])].slice(0, 30),
+            updatedAt: now,
+          });
+          flash(`✅ 已更新「${f.title}」（${rec.label}）`);
         }}
+      />
+
+      {/* 審核人密碼登入／整日核定／修改密碼視窗 */}
+      <ApproverAuthModal
+        open={Boolean(approverModalMode)}
+        mode={approverModalMode || 'login_and_approve'}
+        selectedDate={selectedDate}
+        liveItemCount={activeItems.length}
+        isRenewState={approvalView.state === 'renew'}
+        onClose={() => setApproverModalMode(null)}
+        onApproveConfirmed={handleApproveConfirmed}
+        onPasswordChanged={() => flash('🔑 審核密碼已更新成功')}
       />
 
       <PasteImportModal
@@ -1219,13 +1714,19 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         allowLightDismiss={false}
         title={
           deleteModal?.step === 2
-            ? '🚨 最終確認（第 2／2 次）：確定永久刪除？'
+            ? docForExport.approval
+              ? '🚨 最終確認（第 2／2 次）：確定刪除此行程並標示【取消】？'
+              : '🚨 最終確認（第 2／2 次）：確定永久刪除？'
             : '⚠️ 刪除行程確認（第 1／2 次）：請核對行程'
         }
         subtitle={
           deleteModal
             ? `${dayjs(selectedDate).format('YYYY/MM/DD（dd）')} 工管表｜共 ${deleteModal.items.length} 筆${
-                deleteModal.step === 2 ? '｜刪除後無法復原' : ''
+                deleteModal.step === 2
+                  ? docForExport.approval
+                    ? '｜原核定項目將保留【取消】反白標示'
+                    : '｜刪除後可按上方回復刪除救回'
+                  : ''
               }`
             : undefined
         }
@@ -1251,7 +1752,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             </div>
           ) : deleteModal?.step === 2 ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              {/* 第 2 步將永久刪除鈕移到左側、安全取消鈕放在右側，避免連點同一位置誤刪 */}
+              {/* 第 2 步將刪除鈕移到左側、安全取消鈕放在右側，避免連點同一位置誤刪 */}
               <button
                 type="button"
                 disabled={deletingItems}
@@ -1259,7 +1760,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                 className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-red-600 px-4 text-sm font-extrabold text-white hover:bg-red-700 disabled:opacity-50"
               >
                 <Trash2 className="h-4 w-4" aria-hidden="true" />
-                {deletingItems ? '刪除中…' : `最終確認刪除（${deleteModal.items.length} 筆）`}
+                {deletingItems ? '處理中…' : `最終確認刪除（${deleteModal.items.length} 筆）`}
               </button>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1290,10 +1791,18 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
               <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm font-bold text-amber-950">
                 第 1／2 次確認：為避免誤刪，系統會連續詢問 2 次。請先仔細核對以下即將從「
                 {dayjs(selectedDate).format('MM/DD(dd)')} 工管表」移除的 <strong>{deleteModal.items.length}</strong> 筆行程：
+                {docForExport.approval && (
+                  <p className="mt-1.5 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-extrabold text-amber-300">
+                    💡 本日已核定：原核定項目刪除後不會直接消失，會在網頁與 LINE 保留一筆反白【取消】標示（整日顯示【RENEW】），讓大家清楚知道哪一筆被取消。
+                  </p>
+                )}
               </div>
             ) : (
               <div className="rounded-xl border-2 border-red-400 bg-red-50 p-3 text-sm font-extrabold text-red-950">
-                🚨 第 2／2 次最終確認：確定要刪除以下 <strong>{deleteModal.items.length}</strong> 筆行程嗎？（刪除後若發現誤刪，仍可在畫面上方按「↩ 回復刪除」救回）
+                🚨 第 2／2 次最終確認：確定要刪除以下 <strong>{deleteModal.items.length}</strong> 筆行程嗎？
+                {docForExport.approval
+                  ? '（確認後原核定項目將轉為【取消】反白保留於工管表與 LINE，亦可隨時點「恢復此行程」或「↩ 回復刪除」復原）'
+                  : '（刪除後若發現誤刪，仍可在畫面上方按「↩ 回復刪除」救回）'}
               </div>
             )}
 

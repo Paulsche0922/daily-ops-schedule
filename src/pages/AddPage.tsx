@@ -4,7 +4,7 @@ import 'dayjs/locale/zh-tw';
 import { CalendarCheck2, Star } from 'lucide-react';
 import { UnifiedEditorForm } from '../components/UnifiedEditor';
 import { subscribeDailySchedule, upsertScheduleItem } from '../services/storageService';
-import type { ScheduleItem } from '../types/schedule';
+import type { DailyScheduleDoc, ScheduleItem } from '../types/schedule';
 import { copyText } from '../utils/clipboard';
 import { formatSingleItemToLine } from '../utils/lineFormatter';
 import { stashDraft, takeDraft, type FavReturn } from '../utils/favBridge';
@@ -27,10 +27,18 @@ export const AddPage: React.FC<AddPageProps> = ({ onGoBoard, onOpenFavorites }) 
   const [restored] = useState(() => takeDraft('add'));
   const [date, setDate] = useState(restored?.item.date || dates[1]);
   const [draft, setDraft] = useState<ScheduleItem>(() => restored?.item || createBlankUnifiedItem(dates[1]));
+  const [dailyDoc, setDailyDoc] = useState<DailyScheduleDoc | null>(null);
   const [dayItems, setDayItems] = useState<ScheduleItem[]>([]);
   const [done, setDone] = useState<{ title: string; text: string; copied: boolean } | null>(null);
 
-  useEffect(() => subscribeDailySchedule(date, (_d, list) => setDayItems(list)), [date]);
+  useEffect(
+    () =>
+      subscribeDailySchedule(date, (d, list) => {
+        setDailyDoc(d);
+        setDayItems(list);
+      }),
+    [date]
+  );
   useEffect(() => setDraft((prev) => ({ ...prev, date })), [date]);
 
   const activeCount = sortByTime(dayItems.filter((it) => it.isEnabled && it.reviewStatus !== 'rejected')).length;
@@ -143,7 +151,11 @@ export const AddPage: React.FC<AddPageProps> = ({ onGoBoard, onOpenFavorites }) 
             updatedAt: now,
           };
           await upsertScheduleItem(payload);
-          const text = formatSingleItemToLine(payload, { includePhone: true, compact: false });
+          const text = formatSingleItemToLine(payload, {
+            includePhone: true,
+            compact: false,
+            postApprovalTag: dailyDoc?.approval ? 'NEW' : undefined,
+          });
           const copied = await copyText(text);
           setDone({ title: payload.title, text, copied });
           setDraft(createBlankUnifiedItem(date));

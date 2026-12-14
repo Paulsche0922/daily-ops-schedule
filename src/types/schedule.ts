@@ -122,25 +122,120 @@ export interface ScheduleItem {
   carryItems?: string[];      // 攜帶物品
   needVehicle?: boolean;      // 是否需要派車（true 時列出 vehicleGroups 車輛）
   remark?: string;            // 📝 備註（選填、多行；輸出放在該筆末尾）
+  /** 最近一次真正異動紀錄（供網頁高亮顯示異動時間與類型；未改動存檔不寫入） */
+  lastChange?: ItemChangeRecord;
+  /** 歷次異動歷史紀錄（重新核定清除本輪高亮後仍完整保留歷史） */
+  changeHistory?: ItemChangeRecord[];
+  /** 核定後刪除／改期移出時保留的【取消】標示（避免已核定項目直接消失；重新核定時歸檔清除） */
+  cancelledAfterApproval?: CancelledAfterApprovalInfo;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface CancelledAfterApprovalInfo {
+  at: number;
+  reason?: string;
+  movedToDate?: string;
+}
+
+export type PostApprovalTag = 'NEW' | 'UPDATED' | 'CANCELLED';
+
+export type ItemChangeKind = 'updated' | 'time_changed' | 'reordered' | 'moved_in' | 'cancelled';
+
+export interface ItemChangeRecord {
+  id: string;
+  at: number;
+  kind: ItemChangeKind;
+  label: string;
+  detail?: string;
+}
+
+export interface ScheduleDepartureNotice {
+  id: string;
+  itemId: string;
+  title: string;
+  timeLabel: string;
+  kind: ItemKind;
+  fromDate: string;
+  toDate: string;
+  movedAt: number;
+}
+
+export interface ApprovedItemSnapshot {
+  kind: ItemKind;
+  startTime: string;
+  endTime: string;
+  timeLabel: string;
+  unconfirmedRawTime: string;
+  title: string;
+  routeMode: 'venue' | 'route';
+  locations: string[];
+  host: string;
+  convenorName: string;
+  convenorUnit: string;
+  convenorPhone: string;
+  attendees: string[];
+  carryItems: string[];
+  needVehicle: boolean;
+  vehicles: {
+    plate: string;
+    vehicleType: string;
+    custodianUnit: string;
+    commander: string;
+    driver: string;
+    assemblyPoint: string;
+    destination: string;
+    note: string;
+  }[];
+  remark: string;
+}
+
+export interface ApprovalRecord {
+  version: number;
+  approvedAt: number;
+  approvedByUid: string;
+  approvedByName: string;
+  approvedByRole: string;
+  /** 核定當下所有有效行程的內容指紋（itemId -> fingerprint） */
+  itemFingerprints: Record<string, string>;
+  /** 核定當下各有效行程的欄位快照（供計算「哪裡改過」及還原被刪除之【取消】項目） */
+  approvedSnapshots?: Record<string, ApprovedItemSnapshot>;
+  /** 核定當下的有效行程排序 ID 陣列 */
+  orderedItemIds: string[];
+  departureCountAtApproval: number;
+  itemCount: number;
+}
+
+export interface ApprovalHistoryEntry {
+  version: number;
+  approvedAt: number;
+  approvedByName: string;
+  approvedByRole: string;
+  itemCount: number;
+  resolvedChangesSummary: string[];
 }
 
 export interface DailyScheduleDoc {
   date: string;           // Document ID: "YYYY-MM-DD"
   status: ScheduleStatus; // 'open' | 'locked'
   dutyRoster: {
-    unitCommander: string; // 留守主官（例：營長／副營長／營輔導長／參謀主任）
-    dutyOfficer: string;   // 值日官（例：王小明上尉）
+    unitCommander: string; // 留守主管
+    dutyOfficer: string;   // 值班人員
   };
   commandPostRoster: {
-    commander: string;     // 戰情中心－留守主官
-    seniorOfficer: string; // 戰情中心高勤官
-    controller: string;    // 指管長
+    commander: string;
+    seniorOfficer: string;
+    controller: string;
   };
   /** 留職編組全文（貼上別人整理好的訊息後自動整理；有值時 LINE 頁尾以此為準） */
   rosterText?: string;
   approvedAt?: number;
+  /** 整日版本核定快照（核定當下版本；後續新增／修改／移出自動比對為「核定後有異動」） */
+  approval?: ApprovalRecord;
+  /** 歷次核定歷史紀錄（重新核定後保留歷史） */
+  approvalHistory?: ApprovalHistoryEntry[];
+  /** 原日期移出至其他日期的持久化異動提示 */
+  departureNotices?: ScheduleDepartureNotice[];
   updatedAt: number;
 }
 

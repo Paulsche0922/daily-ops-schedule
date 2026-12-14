@@ -4,6 +4,7 @@ import {
   collectionGroup,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -16,14 +17,23 @@ import {
   createDefaultScheduleDoc,
   DEFAULT_SCENARIO_SNIPPETS,
 } from '../data/defaultSeeds';
-import { getDb, subscribeFirebaseMode } from '../lib/firebase';
+import { getDb, isCloudConnected, subscribeFirebaseMode } from '../lib/firebase';
 import type {
+  ApprovalHistoryEntry,
+  ApprovalRecord,
+  ApprovedItemSnapshot,
   AppSettingsConfig,
   DailyScheduleDoc,
+  ItemChangeRecord,
   ScenarioSnippet,
+  ScheduleDepartureNotice,
   ScheduleItem,
 } from '../types/schedule';
+import { stripDuplicateLeadingTime } from '../utils/lineFormatter';
 import { sortScheduleItems } from '../utils/lineParser';
+import { buildCanonicalSnapshot, computeDayApprovalView, contentFingerprint } from '../utils/scheduleDiff';
+import { newItemId, nextSortOrder, sortByTime, toUnified } from '../utils/unified';
+import { verifyApproverPermission } from './approvalAuthService';
 
 const LS_DOCS_KEY = 'daily_ops_schedule_docs_v1';
 const LS_ITEMS_KEY = 'daily_ops_schedule_items_v1';
@@ -68,7 +78,7 @@ function ensureLocalSeeded(): void {
   const demoItemsMap = buildInitialDemoItems(today, tomorrow);
 
   const docsMap: Record<string, DailyScheduleDoc> = {
-    [today]: createDefaultScheduleDoc(today, 'locked'),
+    [today]: createDefaultScheduleDoc(today, 'open'),
     [tomorrow]: createDefaultScheduleDoc(tomorrow, 'open'),
   };
 
@@ -219,6 +229,340 @@ export async function fetchDailyScheduleItems(date: string): Promise<ScheduleIte
   return sortScheduleItems(itemsMap[date] || []);
 }
 
+/**
+ * 單次讀取指定日期的工管表主檔（含核定紀錄、核定歷史與移出異動提示）
+ */
+export async function fetchDailyScheduleDoc(date: string): Promise<DailyScheduleDoc> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return createDefaultScheduleDoc(dayjs().format('YYYY-MM-DD'), 'open');
+  }
+  const db = getDb();
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, 'schedules', date));
+      if (snap.exists()) {
+        const d = snap.data() as Partial<DailyScheduleDoc>;
+        return {
+          ...createDefaultScheduleDoc(date, 'open'),
+          ...d,
+          date,
+        };
+      }
+      return createDefaultScheduleDoc(date, 'open');
+    } catch (err) {
+      console.warn('[Firestore] fetchDailyScheduleDoc fallback to local:', err);
+    }
+  }
+  const docsMap = readLocalDocsMap();
+  return docsMap[date] || createDefaultScheduleDoc(date, 'open');
+}
+
+/**
+ * 將已存在的會議／行程「只換日期」移到目標日期：
+ * - 完整保留原項目的起訖時間（startTime / endTime / isTBD / durationMinutes）與所有欄位內容
+ * - 原子性寫入：成功時只在目標日期新增一筆（不覆蓋目標既有資料）、從原日期移除原筆，並在原日期留下移出異動提示
+ * - 若寫入前或寫入時失敗，完整回復／不變動原日期項目與目標日期既有資料
+ */
+export async function moveScheduleItemToDate(params: {
+  sourceItem: ScheduleItem;
+  targetDate: string;
+  simulateFailure?: boolean;
+}): Promise<{ movedItem: ScheduleItem; notice: ScheduleDepartureNotice }> {
+  const sourceDate = params.sourceItem.date;
+  const targetDate = params.targetDate;
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(sourceDate) || !/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+    throw new Error('日期格式無效，請重新選擇有效日期（YYYY-MM-DD）。');
+  }
+  if (sourceDate === targetDate) {
+    throw new Error('目標日期與來源日期相同，請選擇其他日期。');
+  }
+
+  const [sourceItems, targetItems, sourceDoc] = await Promise.all([
+    fetchDailyScheduleItems(sourceDate),
+    fetchDailyScheduleItems(targetDate),
+    fetchDailyScheduleDoc(sourceDate),
+  ]);
+
+  const persistedSource = sourceItems.find((x) => x.id === params.sourceItem.id);
+  if (!persistedSource) {
+    throw new Error('找不到來源日期的原項目，未變動任何資料。');
+  }
+
+  const simFailFromUrl =
+    !isCloudConnected() &&
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('simMoveFail') === '1';
+
+  if (params.simulateFailure || simFailFromUrl) {
+    throw new Error('移動失敗：寫入目標日期時發生連線或儲存中斷，原日期項目與目標日既有資料皆未變動。');
+  }
+
+  const targetIdSet = new Set(targetItems.map((x) => x.id));
+  let movedId = newItemId();
+  while (targetIdSet.has(movedId) || movedId === persistedSource.id) {
+    movedId = newItemId();
+  }
+
+  const now = Date.now();
+  const u = toUnified(persistedSource);
+  const cleanTitle = (
+    stripDuplicateLeadingTime(persistedSource.title || '', u.startTime, u.endTime) ||
+    persistedSource.title ||
+    '未命名'
+  ).trim();
+
+  const moveRec: ItemChangeRecord = {
+    id: `chg-${now}-${Math.random().toString(36).slice(2, 6)}`,
+    at: now,
+    kind: 'moved_in',
+    label: `自 ${dayjs(sourceDate).format('MM/DD')} 移入`,
+    detail: `原日期 ${dayjs(sourceDate).format('YYYY/MM/DD')}（保留原時間 ${u.timeLabel}）`,
+  };
+
+  const clonedBase = stripUndefinedDeep(persistedSource);
+  delete clonedBase.cancelledAfterApproval;
+  const movedItem: ScheduleItem = stripUndefinedDeep({
+    ...clonedBase,
+    id: movedId,
+    date: targetDate,
+    sortOrder: nextSortOrder(targetItems),
+    reviewStatus: 'approved',
+    isEnabled: true,
+    lastChange: moveRec,
+    changeHistory: [moveRec, ...(persistedSource.changeHistory || [])].slice(0, 30),
+    updatedAt: now,
+  });
+
+  const wasApprovedOnSource = Boolean(
+    sourceDoc.approval && persistedSource.id in sourceDoc.approval.itemFingerprints
+  );
+
+  const cancelMoveRec: ItemChangeRecord = {
+    id: `chg-${now}-${Math.random().toString(36).slice(2, 6)}`,
+    at: now,
+    kind: 'cancelled',
+    label: `已改期移至 ${dayjs(targetDate).format('MM/DD')}`,
+  };
+
+  const cancelledSourceItem: ScheduleItem | null = wasApprovedOnSource
+    ? stripUndefinedDeep({
+        ...persistedSource,
+        cancelledAfterApproval: {
+          at: now,
+          reason: `已改期移至 ${dayjs(targetDate).format('MM/DD')}`,
+          movedToDate: targetDate,
+        },
+        lastChange: cancelMoveRec,
+        changeHistory: [cancelMoveRec, ...(persistedSource.changeHistory || [])].slice(0, 30),
+        updatedAt: now,
+      })
+    : null;
+
+  const notice: ScheduleDepartureNotice = {
+    id: `dep-${now}-${Math.random().toString(36).slice(2, 6)}`,
+    itemId: persistedSource.id,
+    title: cleanTitle,
+    timeLabel: u.timeLabel,
+    kind: u.kind,
+    fromDate: sourceDate,
+    toDate: targetDate,
+    movedAt: now,
+  };
+
+  const nextSourceDoc: DailyScheduleDoc = stripUndefinedDeep({
+    ...sourceDoc,
+    date: sourceDate,
+    departureNotices: [notice, ...(sourceDoc.departureNotices || [])].slice(0, 50),
+    updatedAt: now,
+  });
+
+  const db = getDb();
+  if (db) {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'schedules', targetDate, 'items', movedItem.id), movedItem);
+    if (cancelledSourceItem) {
+      batch.set(doc(db, 'schedules', sourceDate, 'items', persistedSource.id), cancelledSourceItem);
+    } else {
+      batch.delete(doc(db, 'schedules', sourceDate, 'items', persistedSource.id));
+    }
+    batch.set(doc(db, 'schedules', sourceDate), nextSourceDoc, { merge: true });
+    await batch.commit();
+  }
+
+  if (typeof window !== 'undefined') {
+    const rawItemsBackup = window.localStorage.getItem(LS_ITEMS_KEY);
+    const rawDocsBackup = window.localStorage.getItem(LS_DOCS_KEY);
+    try {
+      const itemsMap = readLocalItemsMap();
+      const docsMap = readLocalDocsMap();
+      const remainingSource = (itemsMap[sourceDate] || []).filter((x) => x.id !== persistedSource.id);
+      itemsMap[sourceDate] = sortScheduleItems(
+        cancelledSourceItem ? [...remainingSource, cancelledSourceItem] : remainingSource
+      );
+      const existingTarget = (itemsMap[targetDate] || []).filter((x) => x.id !== movedItem.id);
+      itemsMap[targetDate] = sortScheduleItems([...existingTarget, movedItem]);
+      docsMap[sourceDate] = nextSourceDoc;
+      window.localStorage.setItem(LS_ITEMS_KEY, JSON.stringify(itemsMap));
+      window.localStorage.setItem(LS_DOCS_KEY, JSON.stringify(docsMap));
+      emitLocalChange();
+    } catch (err) {
+      if (rawItemsBackup !== null) window.localStorage.setItem(LS_ITEMS_KEY, rawItemsBackup);
+      else window.localStorage.removeItem(LS_ITEMS_KEY);
+      if (rawDocsBackup !== null) window.localStorage.setItem(LS_DOCS_KEY, rawDocsBackup);
+      else window.localStorage.removeItem(LS_DOCS_KEY);
+      throw err;
+    }
+  }
+
+  return { movedItem, notice };
+}
+
+/**
+ * 刪除行程（支援核定後保留【取消】標示）：
+ * - 若該日尚未核定、或該筆為核定後才新增的未核定草稿：直接移除
+ * - 若該日已核定、且該筆屬於原已核定版本：保留原筆並標記為【取消】（cancelledAfterApproval），不直接消失！
+ */
+export async function cancelOrDeleteScheduleItems(
+  date: string,
+  itemIds: string[]
+): Promise<{ cancelledCount: number; deletedCount: number }> {
+  if (!itemIds.length) return { cancelledCount: 0, deletedCount: 0 };
+  const [currentDoc, currentItems] = await Promise.all([
+    fetchDailyScheduleDoc(date),
+    fetchDailyScheduleItems(date),
+  ]);
+  const approvedFingerprints = currentDoc.approval?.itemFingerprints || null;
+  const now = Date.now();
+  const toSoftCancel: ScheduleItem[] = [];
+  const toHardDelete: string[] = [];
+
+  for (const id of itemIds) {
+    const found = currentItems.find((x) => x.id === id);
+    if (found && approvedFingerprints && id in approvedFingerprints) {
+      const cancelRec: ItemChangeRecord = {
+        id: `chg-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        at: now,
+        kind: 'cancelled',
+        label: '原核定項目已取消',
+      };
+      toSoftCancel.push(
+        stripUndefinedDeep({
+          ...found,
+          cancelledAfterApproval: {
+            at: now,
+            reason: '原核定項目已取消',
+          },
+          lastChange: cancelRec,
+          changeHistory: [cancelRec, ...(found.changeHistory || [])].slice(0, 30),
+          updatedAt: now,
+        })
+      );
+    } else {
+      toHardDelete.push(id);
+    }
+  }
+
+  await batchSaveDayItems(date, toSoftCancel, toHardDelete);
+  return {
+    cancelledCount: toSoftCancel.length,
+    deletedCount: toHardDelete.length,
+  };
+}
+
+/** 將核定後誤刪標為【取消】的項目恢復為正常行程 */
+export async function restoreCancelledScheduleItem(item: ScheduleItem): Promise<void> {
+  const clone = stripUndefinedDeep(item);
+  delete clone.cancelledAfterApproval;
+  const filteredHistory = (clone.changeHistory || []).filter((r) => r.kind !== 'cancelled');
+  clone.changeHistory = filteredHistory.length > 0 ? filteredHistory : undefined;
+  clone.lastChange = filteredHistory[0];
+  await upsertScheduleItem(clone);
+}
+
+/**
+ * 整日「已核定／重新核定」：
+ * - 先通過 verifyApproverPermission() 驗證已輸入審核密碼登入，並記錄最後審核人（approvedByName）
+ * - 對當下所有未取消的有效行程建立內容指紋與欄位快照（核定當下版本）
+ * - 重新核定時自動將本輪【取消】項目歸檔移除、清除【NEW】／【更新】與【RENEW】標記，並保留完整歷史紀錄
+ */
+export async function approveDailySchedule(
+  date: string,
+  explicitApproverName?: string
+): Promise<DailyScheduleDoc> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new Error('日期格式無效，無法核定。');
+  }
+  const actor = await verifyApproverPermission(explicitApproverName);
+  const [currentDoc, allItems] = await Promise.all([
+    fetchDailyScheduleDoc(date),
+    fetchDailyScheduleItems(date),
+  ]);
+
+  const enabledItems = allItems.filter((it) => it.isEnabled !== false && it.reviewStatus !== 'rejected');
+  const softCancelledIds = enabledItems
+    .filter((it) => Boolean(it.cancelledAfterApproval))
+    .map((it) => it.id);
+  const liveActiveItems = sortByTime(enabledItems.filter((it) => !it.cancelledAfterApproval));
+  const prevView = computeDayApprovalView(currentDoc, allItems);
+  const now = Date.now();
+  const version = (currentDoc.approval?.version ?? 0) + 1;
+
+  const itemFingerprints: Record<string, string> = {};
+  const approvedSnapshots: Record<string, ApprovedItemSnapshot> = {};
+  for (const it of liveActiveItems) {
+    itemFingerprints[it.id] = contentFingerprint(it);
+    approvedSnapshots[it.id] = buildCanonicalSnapshot(it);
+  }
+  const orderedItemIds = liveActiveItems.map((it) => it.id);
+  const departureCountAtApproval = (currentDoc.departureNotices || []).length;
+
+  const approval: ApprovalRecord = {
+    version,
+    approvedAt: now,
+    approvedByUid: actor.uid,
+    approvedByName: actor.displayName,
+    approvedByRole: actor.roleLabel,
+    itemFingerprints,
+    approvedSnapshots,
+    orderedItemIds,
+    departureCountAtApproval,
+    itemCount: liveActiveItems.length,
+  };
+
+  const resolvedChangesSummary =
+    version === 1
+      ? [`初次核定當下版本（共 ${liveActiveItems.length} 項）`]
+      : prevView.resolvedChangesForNextApproval.length > 0
+        ? prevView.resolvedChangesForNextApproval
+        : [`重新確認核定當下版本（共 ${liveActiveItems.length} 項）`];
+
+  const historyEntry: ApprovalHistoryEntry = {
+    version,
+    approvedAt: now,
+    approvedByName: actor.displayName,
+    approvedByRole: actor.roleLabel,
+    itemCount: liveActiveItems.length,
+    resolvedChangesSummary,
+  };
+
+  const nextDoc: DailyScheduleDoc = stripUndefinedDeep({
+    ...currentDoc,
+    date,
+    status: 'locked',
+    approvedAt: now,
+    approval,
+    approvalHistory: [historyEntry, ...(currentDoc.approvalHistory || [])].slice(0, 50),
+    updatedAt: now,
+  });
+
+  if (softCancelledIds.length > 0) {
+    await batchSaveDayItems(date, [], softCancelledIds);
+  }
+  await saveDailyScheduleDoc(nextDoc);
+  return nextDoc;
+}
+
 export interface DaySummaryBadge {
   date: string;
   status: 'open' | 'locked';
@@ -269,7 +613,9 @@ export function subscribeDateRangeSummaries(
             snap.forEach((s) => {
               const it = s.data() as ScheduleItem;
               if (it.reviewStatus === 'pending') pendingCount += 1;
-              if (it.reviewStatus === 'approved' && it.isEnabled) totalApprovedCount += 1;
+              if (it.reviewStatus === 'approved' && it.isEnabled && !it.cancelledAfterApproval) {
+                totalApprovedCount += 1;
+              }
             });
             map[d] = { ...map[d], pendingCount, totalApprovedCount };
             onUpdate({ ...map });
@@ -291,7 +637,9 @@ export function subscribeDateRangeSummaries(
             date: d,
             status: docsMap[d]?.status || 'open',
             pendingCount: list.filter((i) => i.reviewStatus === 'pending').length,
-            totalApprovedCount: list.filter((i) => i.reviewStatus === 'approved' && i.isEnabled).length,
+            totalApprovedCount: list.filter(
+              (i) => i.reviewStatus === 'approved' && i.isEnabled && !i.cancelledAfterApproval
+            ).length,
           };
         }
         onUpdate(out);

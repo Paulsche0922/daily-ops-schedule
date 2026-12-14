@@ -1,4 +1,5 @@
 import React, { useId, useState } from 'react';
+import dayjs from 'dayjs';
 import {
   ArrowDown,
   ArrowUp,
@@ -8,10 +9,11 @@ import {
   Copy,
   Pencil,
   Phone,
+  RotateCcw,
   Star,
   Trash2,
 } from 'lucide-react';
-import type { ScheduleItem } from '../types/schedule';
+import type { ItemChangeRecord, PostApprovalTag, ScheduleItem } from '../types/schedule';
 import { copyText } from '../utils/clipboard';
 import { formatLocationsSmart, formatSingleItemToLine, stripDuplicateLeadingTime } from '../utils/lineFormatter';
 import {
@@ -61,6 +63,16 @@ interface UnifiedCardProps {
     originalLabel: string;
     onChange: (next: { startTime: string; isTBD: boolean }) => void;
   };
+  /** 核定後異動標籤（NEW -> 【NEW】｜UPDATED -> 【更新】｜CANCELLED -> 【取消】） */
+  postApprovalTag?: PostApprovalTag;
+  /** 核定後異動具體說明（例：修改時間、地點，或取消原因） */
+  postApprovalChangeNote?: string;
+  /** 是否在網頁反白高亮此項目（真正修改、跨日移入、或核定後【NEW】／【更新】／【取消】） */
+  highlighted?: boolean;
+  /** 最近一次真正異動紀錄（顯示異動時間與類型） */
+  activeChange?: ItemChangeRecord;
+  /** 恢復核定後被刪除標為【取消】的行程 */
+  onRestoreCancelled?: (item: ScheduleItem) => void | Promise<void>;
 }
 
 const Row: React.FC<{ label: string; icon: string; children: React.ReactNode; muted?: boolean }> = ({
@@ -82,8 +94,8 @@ const Row: React.FC<{ label: string; icon: string; children: React.ReactNode; mu
 
 /**
  * 統一格式行程卡：
- * - 預設折疊詳情，只顯示左側拖曳把手（或多選刪除勾選框）、時間與標題、右側「展開」按鈕
- * - 點「展開」顯示完整詳情、點選「移到時段」與動作列；列印時自動展開完整內容
+ * - 預設折疊詳情，點選標題或右側「展開」可看完整內容與動作（編輯內含「移到其他日期」）
+ * - 有異動的項目（修改、跨日移入、核定後【NEW】／【更新】／【取消】）在網頁採深色反白高亮標示並列出異動紀錄
  */
 export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   item,
@@ -103,6 +115,11 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   canMoveUp,
   canMoveDown,
   pendingTime,
+  postApprovalTag,
+  postApprovalChangeNote,
+  highlighted = false,
+  activeChange,
+  onRestoreCancelled,
 }) => {
   const detailsId = useId();
   const [localExpanded, setLocalExpanded] = useState(false);
@@ -111,6 +128,10 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
     if (onToggleExpand) onToggleExpand();
     else setLocalExpanded((v) => !v);
   };
+
+  const isCancelled = postApprovalTag === 'CANCELLED' || Boolean(item.cancelledAfterApproval);
+  const effectiveTag: PostApprovalTag | undefined = postApprovalTag || (isCancelled ? 'CANCELLED' : undefined);
+  const isInverted = highlighted && !(selectMode && selected);
 
   const u = toUnified(item);
   const remark = remarkOf(item);
@@ -132,41 +153,107 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
         : u.timeLabel;
 
   const handleCopy = async () => {
-    const ok = await copyText(formatSingleItemToLine(item, { includePhone, compact: false }));
+    const ok = await copyText(
+      formatSingleItemToLine(item, {
+        includePhone,
+        compact: false,
+        postApprovalTag: effectiveTag,
+        postApprovalChangeNote,
+      })
+    );
     if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     }
   };
 
+  const historyList: ItemChangeRecord[] =
+    item.changeHistory && item.changeHistory.length > 0
+      ? item.changeHistory
+      : item.lastChange
+        ? [item.lastChange]
+        : [];
+
+  const changeBannerText = (() => {
+    if (!highlighted) return '';
+    if (effectiveTag === 'CANCELLED') {
+      const ts = dayjs(item.cancelledAfterApproval?.at || activeChange?.at || item.updatedAt).format('MM/DD HH:mm');
+      const reason =
+        postApprovalChangeNote ||
+        item.cancelledAfterApproval?.reason ||
+        activeChange?.label ||
+        '原核定項目已取消';
+      return `🕒 ${ts}｜${reason}`;
+    }
+    if (effectiveTag === 'NEW') {
+      const ts = dayjs(activeChange?.at || item.createdAt || item.updatedAt).format('MM/DD HH:mm');
+      const typ = postApprovalChangeNote || (activeChange ? activeChange.label : '核定後新增');
+      return `🕒 ${ts}｜${typ}`;
+    }
+    if (effectiveTag === 'UPDATED') {
+      const ts = dayjs(activeChange?.at || item.updatedAt).format('MM/DD HH:mm');
+      if (postApprovalChangeNote) {
+        return `🕒 ${ts}｜${postApprovalChangeNote}`;
+      }
+      const typ = activeChange ? activeChange.label : '核定後修改';
+      const det = activeChange?.detail ? `（${activeChange.detail}）` : '';
+      return `🕒 ${ts}｜${typ}${det}`;
+    }
+    if (activeChange) {
+      const ts = dayjs(activeChange.at).format('MM/DD HH:mm');
+      const det = activeChange.detail ? `（${activeChange.detail}）` : '';
+      return `🕒 ${ts}｜${activeChange.label}${det}`;
+    }
+    return '';
+  })();
+
+  const cardHighlightClass =
+    selectMode && selected
+      ? 'border-red-500 ring-2 ring-red-200 bg-white'
+      : pendingTime
+        ? 'border-amber-500 ring-2 ring-amber-200 bg-white'
+        : isInverted && effectiveTag === 'CANCELLED'
+          ? 'border-rose-500 ring-2 ring-rose-400/80 bg-slate-900'
+          : isInverted && effectiveTag === 'NEW'
+            ? 'border-emerald-400 ring-2 ring-emerald-400/80 bg-slate-900'
+            : isInverted
+              ? 'border-amber-400 ring-2 ring-amber-400/80 bg-slate-900'
+              : u.kind === 'meeting'
+                ? 'border-indigo-200 bg-white'
+                : 'border-slate-200 bg-white';
+
+  const headerBgClass =
+    selectMode && selected
+      ? 'bg-red-50/80 text-slate-900'
+      : isInverted
+        ? 'bg-slate-900 text-white print:bg-white print:text-slate-900'
+        : u.kind === 'meeting'
+          ? 'bg-indigo-50/60 text-slate-900'
+          : 'bg-slate-50/70 text-slate-900';
+
   return (
     <article
-      aria-label={`${compactTimeText} ${displayTitle}`}
-      className={`overflow-hidden rounded-2xl border bg-white shadow-card transition print:break-inside-avoid print:shadow-none ${
-        selectMode && selected
-          ? 'border-red-400 ring-2 ring-red-200'
-          : pendingTime
-            ? 'border-amber-400'
-            : u.kind === 'meeting'
-              ? 'border-indigo-200'
-              : 'border-slate-200'
-      }`}
+      data-highlighted={highlighted ? 'true' : undefined}
+      data-inverted={isInverted ? 'true' : undefined}
+      data-post-approval-tag={effectiveTag || undefined}
+      aria-label={`${
+        effectiveTag === 'NEW'
+          ? '【NEW】'
+          : effectiveTag === 'UPDATED'
+            ? '【更新】'
+            : effectiveTag === 'CANCELLED'
+              ? '【取消】'
+              : highlighted
+                ? '【已修改】'
+                : ''
+      }${compactTimeText} ${displayTitle}`}
+      className={`overflow-hidden rounded-2xl border shadow-card transition print:break-inside-avoid print:bg-white print:shadow-none ${cardHighlightClass}`}
     >
-      {/* 精簡標頭列：左拖曳把手（或多選勾選框）｜中時間與標題｜右展開按鈕 */}
-      <div
-        className={`flex items-center gap-2 px-2.5 py-2.5 sm:gap-3 sm:px-3.5 ${
-          selectMode && selected
-            ? 'bg-red-50/70'
-            : u.kind === 'meeting'
-              ? 'bg-indigo-50/60'
-              : 'bg-slate-50/70'
-        }`}
-      >
-        {/* 最左側：多選模式顯示 44x44 勾選框，一般模式顯示拖曳把手 */}
-        {selectMode ? (
-          <label
-            className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-white ring-1 ring-slate-300 hover:bg-red-50 print:hidden"
-          >
+      {/* 精簡標頭列：左拖曳把手（或多選勾選框）｜中時間與標題＋異動反白標記｜右展開按鈕 */}
+      <div className={`flex items-center gap-2 px-2.5 py-2.5 sm:gap-3 sm:px-3.5 ${headerBgClass}`}>
+        {/* 最左側：已取消項目不提供多選刪除或拖曳；多選模式顯示 44x44 勾選框，一般模式顯示拖曳把手 */}
+        {isCancelled ? null : selectMode ? (
+          <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-white ring-1 ring-slate-300 hover:bg-red-50 print:hidden">
             <input
               type="checkbox"
               checked={selected}
@@ -179,32 +266,81 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           handle && <div className="shrink-0">{handle}</div>
         )}
 
-        {/* 中央：時間與標題（多選模式下點標題區也可快速勾選） */}
+        {/* 中央：時間與標題（一般模式下點選標題區即可展開查看／編輯；多選模式下點選快速勾選） */}
         <div
-          onClick={selectMode ? () => onToggleSelect?.() : undefined}
-          className={`min-w-0 flex-1 ${selectMode ? 'cursor-pointer select-none' : ''}`}
+          onClick={
+            selectMode && !isCancelled
+              ? () => onToggleSelect?.()
+              : toggleExpand
+          }
+          className="min-w-0 flex-1 cursor-pointer select-none"
         >
           <div className="flex flex-wrap items-center gap-1.5">
+            {highlighted && effectiveTag === 'NEW' && (
+              <span className="rounded-md bg-emerald-400 px-2 py-0.5 text-xs font-extrabold text-slate-950 shadow-sm">
+                【NEW】
+              </span>
+            )}
+            {highlighted && effectiveTag === 'UPDATED' && (
+              <span className="rounded-md bg-amber-400 px-2 py-0.5 text-xs font-extrabold text-slate-950 shadow-sm">
+                【更新】
+              </span>
+            )}
+            {highlighted && effectiveTag === 'CANCELLED' && (
+              <span className="rounded-md bg-rose-500 px-2 py-0.5 text-xs font-extrabold text-white shadow-sm">
+                【取消】
+              </span>
+            )}
+            {highlighted && !effectiveTag && activeChange && (
+              <span className="rounded-md bg-amber-400 px-2 py-0.5 text-xs font-extrabold text-slate-950 shadow-sm">
+                ✏️ 已修改
+              </span>
+            )}
             <span
               className={`font-mono text-sm font-extrabold sm:text-base ${
                 pendingTime
                   ? 'rounded-md bg-amber-200 px-1.5 py-0.5 text-amber-950'
-                  : showTbd
-                    ? 'text-amber-700'
-                    : 'text-slate-900'
+                  : isInverted
+                    ? isCancelled
+                      ? 'text-rose-200 line-through decoration-rose-400'
+                      : 'text-amber-300 print:text-slate-900'
+                    : showTbd
+                      ? 'text-amber-700'
+                      : 'text-slate-900'
               }`}
             >
               {compactTimeText}
             </span>
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ring-1 ${meta.badge}`}
+              className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ring-1 ${
+                isInverted
+                  ? 'bg-slate-800 text-slate-100 ring-slate-600 print:bg-slate-100 print:text-slate-900'
+                  : meta.badge
+              }`}
             >
               {meta.icon} {meta.label}
             </span>
           </div>
-          <h3 className="mt-0.5 min-w-0 break-words text-base font-extrabold leading-snug text-slate-900 sm:text-lg">
+          <h3
+            className={`mt-0.5 min-w-0 break-words text-base font-extrabold leading-snug sm:text-lg ${
+              isInverted ? 'text-white print:text-slate-900' : 'text-slate-900'
+            } ${isCancelled ? 'line-through decoration-rose-400 decoration-2 opacity-90' : ''}`}
+          >
             {displayTitle}
           </h3>
+          {highlighted && changeBannerText && (
+            <p
+              className={`mt-1.5 inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-extrabold ${
+                isInverted
+                  ? isCancelled
+                    ? 'bg-rose-950/90 text-rose-100 ring-1 ring-rose-500/70 print:bg-rose-50 print:text-rose-900'
+                    : 'bg-slate-800 text-amber-200 ring-1 ring-slate-600 print:bg-amber-50 print:text-slate-900'
+                  : 'bg-white/90 text-slate-800 ring-1 ring-slate-300/80'
+              }`}
+            >
+              {changeBannerText}
+            </p>
+          )}
         </div>
 
         {/* 最右側：獨立展開／收合按鈕 */}
@@ -214,9 +350,13 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           aria-expanded={isExpanded}
           aria-controls={detailsId}
           className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl border px-3 text-sm font-extrabold transition print:hidden ${
-            isExpanded
-              ? 'border-slate-800 bg-slate-800 text-white hover:bg-slate-700'
-              : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
+            isInverted
+              ? isExpanded
+                ? 'border-white bg-white text-slate-950 hover:bg-slate-100'
+                : 'border-slate-500 bg-slate-800 text-white hover:bg-slate-700'
+              : isExpanded
+                ? 'border-slate-800 bg-slate-800 text-white hover:bg-slate-700'
+                : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
           }`}
         >
           <span>{isExpanded ? '收合' : '展開'}</span>
@@ -262,11 +402,21 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
         </div>
       )}
 
-      {/* 展開後的完整內容區（列印時自動展開） */}
+      {/* 展開後的完整內容區（反白卡片內維持白底深字方便閱讀；列印時自動展開） */}
       <div
         id={detailsId}
-        className={isExpanded ? 'border-t border-slate-100 px-3 pb-3 pt-2 sm:px-4 sm:pb-4' : 'hidden print:block print:border-t print:border-slate-100 print:px-3 print:pb-3 print:pt-2'}
+        className={
+          isExpanded
+            ? 'border-t border-slate-200 bg-white px-3 pb-3 pt-2 text-slate-900 sm:px-4 sm:pb-4'
+            : 'hidden print:block print:border-t print:border-slate-100 print:bg-white print:px-3 print:pb-3 print:pt-2 print:text-slate-900'
+        }
       >
+        {isCancelled && (
+          <div className="mb-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-extrabold text-rose-950">
+            🚫 此項目於核定後被刪除／改期，系統保留【取消】標示讓所有人知悉異動（重新核定後將歸檔移除；若為誤刪可點下方「恢復此行程」）。
+          </div>
+        )}
+
         <dl>
           <Row icon="🕘" label="時間">
             <span className="font-mono">{u.timeLabel}</span>
@@ -333,6 +483,22 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
               </ul>
             )}
           </Row>
+          {historyList.length > 0 && (
+            <Row icon="🕓" label="異動紀錄">
+              <ul className="space-y-0.5 text-xs font-semibold text-slate-700">
+                {historyList.slice(0, 5).map((rec) => (
+                  <li key={rec.id}>
+                    <span className="font-mono font-bold text-slate-900">
+                      {dayjs(rec.at).format('MM/DD HH:mm')}
+                    </span>
+                    {' — '}
+                    <span>{rec.label}</span>
+                    {rec.detail ? <span className="text-slate-500">（{rec.detail}）</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </Row>
+          )}
         </dl>
 
         {remark && (
@@ -342,8 +508,8 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           </div>
         )}
 
-        {/* 手機／快捷點選「移到時段」與上下微調（不必一直拖） */}
-        {onMoveToSection && currentSection && (
+        {/* 手機／快捷點選「移到時段」與上下微調（已取消項目不顯示） */}
+        {!isCancelled && onMoveToSection && currentSection && (
           <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-2.5 print:hidden">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-extrabold text-slate-600">↕️ 移到時段</span>
@@ -407,36 +573,51 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             {copied ? <Check className="h-4 w-4" aria-hidden="true" /> : <Copy className="h-4 w-4" aria-hidden="true" />}
             {copied ? '已複製' : '複製'}
           </button>
-          {onEdit && (
-            <button
-              type="button"
-              onClick={() => onEdit(item)}
-              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
-            >
-              <Pencil className="h-4 w-4" aria-hidden="true" />
-              編輯
-            </button>
-          )}
-          {onSaveFavorite && (
-            <button
-              type="button"
-              onClick={() => onSaveFavorite(item)}
-              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 text-sm font-bold text-amber-900 hover:bg-amber-100"
-            >
-              <Star className="h-4 w-4" aria-hidden="true" />
-              存常用
-            </button>
-          )}
-          {onDelete && (
-            <button
-              type="button"
-              onClick={() => void onDelete(item)}
-              aria-label={`刪除「${item.title}」`}
-              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl px-3 text-sm font-bold text-red-700 hover:bg-red-50"
-            >
-              <Trash2 className="h-4 w-4" aria-hidden="true" />
-              刪除
-            </button>
+          {isCancelled ? (
+            onRestoreCancelled && (
+              <button
+                type="button"
+                onClick={() => void onRestoreCancelled(item)}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border-2 border-emerald-600 bg-emerald-50 px-3.5 text-sm font-extrabold text-emerald-950 hover:bg-emerald-100"
+              >
+                <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                恢復此行程（取消刪除）
+              </button>
+            )
+          ) : (
+            <>
+              {onEdit && (
+                <button
+                  type="button"
+                  onClick={() => onEdit(item)}
+                  className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
+                >
+                  <Pencil className="h-4 w-4" aria-hidden="true" />
+                  編輯
+                </button>
+              )}
+              {onSaveFavorite && (
+                <button
+                  type="button"
+                  onClick={() => onSaveFavorite(item)}
+                  className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 text-sm font-bold text-amber-900 hover:bg-amber-100"
+                >
+                  <Star className="h-4 w-4" aria-hidden="true" />
+                  存常用
+                </button>
+              )}
+              {onDelete && (
+                <button
+                  type="button"
+                  onClick={() => void onDelete(item)}
+                  aria-label={`刪除「${item.title}」`}
+                  className="inline-flex min-h-[44px] items-center gap-1 rounded-xl px-3 text-sm font-bold text-red-700 hover:bg-red-50"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  刪除
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

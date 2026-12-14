@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronUp, Phone, Plus, Trash2, Undo2, X } from 'lucide-react';
+import dayjs from 'dayjs';
+import { AlertTriangle, ArrowRight, Calendar, ChevronDown, ChevronUp, Phone, Plus, Trash2, Undo2, X } from 'lucide-react';
 import {
   getAllPlaces,
   getAreas,
@@ -31,6 +32,7 @@ import {
   normalizeForEdit,
   parseTimeInput,
   splitMulti,
+  toUnified,
 } from '../utils/unified';
 import { ModalDialog } from './ModalDialog';
 
@@ -1963,31 +1965,312 @@ export const UnifiedEditorModal: React.FC<{
   submitLabel?: string;
   onClose: () => void;
   onSave: (finalItem: ScheduleItem) => Promise<void> | void;
+  /** 編輯既有會議／行程時提供「移到其他日期」（只換日期，保留原起訖時間及其他內容） */
+  onMoveToDate?: (targetDate: string) => Promise<void>;
   templateOnly?: boolean;
-}> = ({ open, initialItem, dayItems, title, submitLabel = '💾 儲存', onClose, onSave, templateOnly = false }) => {
+}> = ({
+  open,
+  initialItem,
+  dayItems,
+  title,
+  submitLabel = '💾 儲存',
+  onClose,
+  onSave,
+  onMoveToDate,
+  templateOnly = false,
+}) => {
+  const moveId = useId();
   const [draft, setDraft] = useState<ScheduleItem | null>(null);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveStep, setMoveStep] = useState<'pick' | 'confirm'>('pick');
+  const [moveTargetDate, setMoveTargetDate] = useState('');
+  const [moveError, setMoveError] = useState('');
+  const [moving, setMoving] = useState(false);
+  const moveInFlightRef = useRef(false);
 
   useEffect(() => {
     setDraft(initialItem ? normalizeForEdit(initialItem) : null);
+    setMoveOpen(false);
+    setMoveStep('pick');
+    setMoveError('');
+    setMoving(false);
+    moveInFlightRef.current = false;
+    if (initialItem?.date) {
+      setMoveTargetDate(dayjs(initialItem.date).add(1, 'day').format('YYYY-MM-DD'));
+    } else {
+      setMoveTargetDate('');
+    }
+  }, [initialItem, open]);
+
+  const origUnified = useMemo(() => (initialItem ? toUnified(initialItem) : null), [initialItem]);
+  const origCleanTitle = useMemo(() => {
+    if (!initialItem || !origUnified) return '';
+    return (
+      stripDuplicateLeadingTime(initialItem.title || '', origUnified.startTime, origUnified.endTime) ||
+      initialItem.title ||
+      '（未填名稱）'
+    ).trim();
+  }, [initialItem, origUnified]);
+
+  const quickTargetDates = useMemo(() => {
+    if (!initialItem?.date || !/^\d{4}-\d{2}-\d{2}$/.test(initialItem.date)) return [];
+    const base = dayjs(initialItem.date);
+    return [
+      { label: '+1 日', date: base.add(1, 'day').format('YYYY-MM-DD') },
+      { label: '+2 日', date: base.add(2, 'day').format('YYYY-MM-DD') },
+      { label: '+3 日', date: base.add(3, 'day').format('YYYY-MM-DD') },
+      { label: '+7 日', date: base.add(7, 'day').format('YYYY-MM-DD') },
+    ];
   }, [initialItem]);
 
+  const validTargetDate =
+    Boolean(initialItem?.date) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(moveTargetDate) &&
+    moveTargetDate !== initialItem?.date;
+
+  const handleConfirmMove = async () => {
+    if (!initialItem || !onMoveToDate || !validTargetDate || moveInFlightRef.current) return;
+    moveInFlightRef.current = true;
+    setMoving(true);
+    setMoveError('');
+    try {
+      await onMoveToDate(moveTargetDate);
+    } catch (err) {
+      setMoveError(
+        err instanceof Error && err.message
+          ? err.message
+          : '移動失敗：無法寫入目標日期，原日期項目與目標日既有資料皆未變動。'
+      );
+    } finally {
+      moveInFlightRef.current = false;
+      setMoving(false);
+    }
+  };
+
   return (
-    <ModalDialog open={open} onClose={onClose} title={title} maxWidthClass="w-full max-w-2xl">
+    <ModalDialog
+      open={open}
+      onClose={() => {
+        if (!moving) onClose();
+      }}
+      allowLightDismiss={!moving}
+      title={title}
+      maxWidthClass="w-full max-w-2xl"
+    >
       {draft && (
-        <UnifiedEditorForm
-          key={`${draft.id}-${initialItem?.updatedAt ?? 0}`}
-          value={draft}
-          onChange={setDraft}
-          dayItems={dayItems}
-          submitLabel={submitLabel}
-          onSubmit={async (f) => {
-            await onSave(f);
-            onClose();
-          }}
-          onCancel={onClose}
-          inModal
-          templateOnly={templateOnly}
-        />
+        <div className="space-y-4">
+          {initialItem && onMoveToDate && !templateOnly && origUnified && (
+            <section
+              aria-label="移到其他日期"
+              className="rounded-2xl border-2 border-indigo-300 bg-indigo-50/75 p-3.5 text-slate-900"
+            >
+              {!moveOpen ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-extrabold text-indigo-950">
+                      📅 需要改期？可移到其他日期
+                    </p>
+                    <p className="text-xs font-semibold text-slate-700">
+                      只換日期，完整保留原起訖時間（{origUnified.timeLabel}）及其他內容。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoveOpen(true);
+                      setMoveStep('pick');
+                      setMoveError('');
+                    }}
+                    className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-indigo-700 px-3.5 text-sm font-extrabold text-white shadow-sm hover:bg-indigo-800"
+                  >
+                    <Calendar className="h-4 w-4" aria-hidden="true" />
+                    移到其他日期
+                  </button>
+                </div>
+              ) : moveStep === 'pick' ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-extrabold text-indigo-950">
+                      📅 移到其他日期（步驟 1／2：選擇目標日期）
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoveOpen(false);
+                        setMoveError('');
+                      }}
+                      className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      收合
+                    </button>
+                  </div>
+
+                  <div className="rounded-xl border border-indigo-200 bg-white p-2.5 text-xs font-semibold text-slate-700">
+                    <div>
+                      來源日期：
+                      <strong className="font-mono text-sm font-extrabold text-slate-950">
+                        {dayjs(initialItem.date).format('YYYY/MM/DD（dd）')}
+                      </strong>
+                    </div>
+                    <div className="mt-0.5">
+                      保留原時間與名稱：
+                      <strong className="text-slate-950">
+                        {KIND_META[origUnified.kind].icon} {origUnified.timeLabel} {origCleanTitle}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={`${moveId}-target-date`}
+                      className="mb-1 block text-xs font-extrabold text-slate-900"
+                    >
+                      選擇要移往的目標日期
+                    </label>
+                    <input
+                      id={`${moveId}-target-date`}
+                      name="moveTargetDate"
+                      type="date"
+                      value={moveTargetDate}
+                      onChange={(e) => {
+                        setMoveTargetDate(e.target.value);
+                        setMoveError('');
+                      }}
+                      className="min-h-[48px] w-full rounded-xl border border-indigo-400 bg-white px-3 font-mono text-base font-bold text-slate-900"
+                    />
+                  </div>
+
+                  {quickTargetDates.length > 0 && (
+                    <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="快捷目標日期">
+                      {quickTargetDates.map((q) => {
+                        const active = moveTargetDate === q.date;
+                        return (
+                          <button
+                            key={q.date}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => {
+                              setMoveTargetDate(q.date);
+                              setMoveError('');
+                            }}
+                            className={`min-h-[42px] rounded-xl border px-2 text-xs font-extrabold transition ${
+                              active
+                                ? 'border-indigo-700 bg-indigo-700 text-white'
+                                : 'border-slate-300 bg-white text-slate-800 hover:bg-indigo-50'
+                            }`}
+                          >
+                            <span className="block">{q.label}</span>
+                            <span className="block font-mono text-[11px] opacity-90">
+                              {dayjs(q.date).format('MM/DD')}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {moveTargetDate === initialItem.date && (
+                    <p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-950">
+                      ⚠️ 目標日期不能與來源日期（{dayjs(initialItem.date).format('MM/DD')}）相同，請選擇其他日期。
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={!validTargetDate}
+                      onClick={() => {
+                        setMoveError('');
+                        setMoveStep('confirm');
+                      }}
+                      className="inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-indigo-700 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-indigo-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+                    >
+                      下一步：確認來源與目標日期
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <h2 className="text-sm font-extrabold text-indigo-950">
+                    📅 移到其他日期（步驟 2／2：確認來源與目標日期）
+                  </h2>
+
+                  <div className="rounded-xl border-2 border-indigo-400 bg-white p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="block text-xs font-bold text-slate-600">來源日期（移出並留異動提示）</span>
+                        <strong className="font-mono text-base font-extrabold text-slate-950">
+                          {dayjs(initialItem.date).format('YYYY/MM/DD（dd）')}
+                        </strong>
+                      </div>
+                      <ArrowRight className="h-5 w-5 shrink-0 text-indigo-700" aria-hidden="true" />
+                      <div>
+                        <span className="block text-xs font-bold text-emerald-700">目標日期（只新增一筆、不覆蓋）</span>
+                        <strong className="font-mono text-base font-extrabold text-emerald-900">
+                          {dayjs(moveTargetDate).format('YYYY/MM/DD（dd）')}
+                        </strong>
+                      </div>
+                    </div>
+                    <p className="mt-2 border-t border-slate-100 pt-2 text-xs font-semibold leading-relaxed text-slate-700">
+                      只換日期，保留原起訖時間與完整內容：
+                      <strong className="ml-1 text-slate-950">
+                        {KIND_META[origUnified.kind].icon} {origUnified.timeLabel} {origCleanTitle}
+                      </strong>
+                    </p>
+                  </div>
+
+                  {moveError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border-2 border-red-400 bg-red-50 p-3 text-xs font-extrabold leading-relaxed text-red-900"
+                    >
+                      ⛔ {moveError}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={moving}
+                      onClick={() => {
+                        setMoveError('');
+                        setMoveStep('pick');
+                      }}
+                      className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      返回重選日期
+                    </button>
+                    <button
+                      type="button"
+                      disabled={moving || !validTargetDate}
+                      onClick={() => void handleConfirmMove()}
+                      className="inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      {moving
+                        ? '移動中…'
+                        : `✅ 確認移到 ${dayjs(moveTargetDate).format('MM/DD（dd）')}`}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          <UnifiedEditorForm
+            key={`${draft.id}-${initialItem?.updatedAt ?? 0}`}
+            value={draft}
+            onChange={setDraft}
+            dayItems={dayItems}
+            submitLabel={submitLabel}
+            onSubmit={async (f) => {
+              await onSave(f);
+              onClose();
+            }}
+            onCancel={onClose}
+            inModal
+            templateOnly={templateOnly}
+          />
+        </div>
       )}
     </ModalDialog>
   );

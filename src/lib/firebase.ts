@@ -71,6 +71,11 @@ export function getDb(): Firestore | null {
   return initFirestoreClient();
 }
 
+export function getFirebaseApp(): FirebaseApp | null {
+  initFirestoreClient();
+  return currentApp;
+}
+
 export function isCloudConnected(): boolean {
   return getDb() !== null;
 }

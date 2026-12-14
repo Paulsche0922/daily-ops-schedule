@@ -6,28 +6,50 @@ rules_version = '2';
 //
 // Application: 每日工管表快選回報與審核綜整系統 (Daily Ops Schedule Web App)
 //
-// Authentication Model Note:
-//   This application intentionally operates WITHOUT Firebase Authentication
-//   (`request.auth` is `null` for mobile Safari / LINE in-app browser reporters,
-//   live board viewers, and PIN-gated coordinators). Access is therefore scoped
-//   strictly to the 4 known application paths below with schema, type, enum,
-//   and size bounds enforced on both `create` and `update`, while all other
-//   collections/paths are denied by default.
+// Authentication & Authorization Model:
+//   1. General Users (`request.auth == null`):
+//      - Mobile Safari / LINE in-app browser reporters and board viewers operate
+//        without login for viewing schedules, adding/editing/moving/deleting
+//        schedule items, and updating non-approval header fields (`rosterText`,
+//        `dutyRoster`, `commandPostRoster`, `departureNotices`).
+//   2. Dedicated Approver (`isAuthorizedApprover()`):
+//      - Whole-day schedule approval (`已核定` / `重新核定`) and any write that
+//        sets, modifies, or deletes approval state (`approval`, `approvalHistory`,
+//        `approvedAt`, or `status == 'locked'`) on `/schedules/{date}` strictly
+//        requires Firebase Authentication Email/Password sign-in as the dedicated
+//        approver account `approver@daily-ops-schedule-tw.firebaseapp.com`, with
+//        `approval.approvedByUid == request.auth.uid` enforced by the backend.
+//   3. All other unknown collections/paths are denied by default.
 //
 // Collection 1: schedules/{date}
 //   Document ID: YYYY-MM-DD
-//   Fields (DailyScheduleDoc):
-//     - date: string (optional on partial merge, matches YYYY-MM-DD)
-//     - status: string ('open' | 'locked')
-//     - dutyRoster: map (unitCommander, dutyOfficer strings)
-//     - commandPostRoster: map (commander, seniorOfficer, controller strings)
-//     - approvedAt: number | timestamp | null (optional)
+//   Fields (DailyScheduleDoc, 1..25 keys):
+//     - date: string | null (optional, matches YYYY-MM-DD)
+//     - status: string (optional, 'open' | 'locked'; protected approval field)
+//     - dutyRoster: map | null (optional: unitCommander, dutyOfficer, etc.)
+//     - commandPostRoster: map | null (optional: commander, seniorOfficer, controller)
+//     - rosterText: string | null (optional, <= 20000 chars)
+//     - approvedAt: number | timestamp | null (optional; protected approval field)
+//     - approval: map | null (optional, <= 15 keys; protected approval field):
+//         - version: number >= 1 (required when approval is non-null)
+//         - approvedAt: number >= 0 | timestamp | null (optional)
+//         - approvedByUid: string (required, 1..128 chars, must equal request.auth.uid)
+//         - approvedByName: string (required, 1..100 chars)
+//         - approvedByRole: string | null (optional, <= 100 chars)
+//         - approvedByEmail: string | null (optional, <= 200 chars)
+//         - itemFingerprints: map | null (optional, <= 300 keys)
+//         - approvedSnapshots: map | null (optional, <= 300 keys)
+//         - orderedItemIds: list | null (optional, <= 300 items)
+//         - departureCountAtApproval: number | null (optional)
+//         - itemCount: number | null (optional)
+//     - approvalHistory: list | null (optional, <= 60 items; protected approval field)
+//     - departureNotices: list | null (optional, <= 60 items)
 //     - createdAt: number | timestamp | null (optional)
-//     - updatedAt: number | timestamp (optional on partial merge)
+//     - updatedAt: number | timestamp | null (optional)
 //
 // Collection 2: schedules/{date}/items/{itemId} (also read via collectionGroup('items'))
 //   Document ID: itemId (1..128 chars)
-//   Fields (ScheduleItem):
+//   Fields (ScheduleItem, 1..55 keys):
 //     - id: string (<= 128 chars)
 //     - date: string (YYYY-MM-DD, <= 20 chars)
 //     - reviewStatus: string ('pending' | 'approved' | 'rejected')
@@ -58,6 +80,15 @@ rules_version = '2';
 //     - conflictAck: map | null (optional: acknowledged, reason)
 //     - rawTextOverride: string | null (optional, <= 20000 chars)
 //     - diagnosticWarnings: list | null (optional, <= 100 items)
+//     - kind: string | null (optional, <= 20 chars, e.g. 'meeting' | 'task')
+//     - durationMinutes: number | null (optional)
+//     - attendees: list | null (optional, <= 200 items)
+//     - carryItems: list | null (optional, <= 100 items)
+//     - needVehicle: bool | null (optional)
+//     - remark: string | null (optional, <= 5000 chars)
+//     - lastChange: map | null (optional, <= 10 keys)
+//     - changeHistory: list | null (optional, <= 50 items)
+//     - cancelledAfterApproval: map | null (optional, <= 10 keys)
 //     - createdAt: number | timestamp
 //     - updatedAt: number | timestamp
 //
@@ -77,8 +108,8 @@ rules_version = '2';
 //     - description: string (optional, <= 1000 chars)
 //     - icon: string (optional, <= 20 chars)
 //     - isCustom: bool (optional)
-//     - item: map (optional, <= 45 keys)
-//     - template: map (optional, <= 45 keys)
+//     - item: map (optional, <= 55 keys)
+//     - template: map (optional, <= 55 keys)
 //     - createdAt: number | timestamp
 //     - updatedAt: number | timestamp (optional)
 //
@@ -106,6 +137,13 @@ service cloud.firestore {
 
     function isAuthenticated() {
       return request.auth != null;
+    }
+
+    function isAuthorizedApprover() {
+      return request.auth != null &&
+        ('email' in request.auth.token) &&
+        request.auth.token.email != null &&
+        request.auth.token.email == 'approver@daily-ops-schedule-tw.firebaseapp.com';
     }
 
     function isOwner(userId) {
@@ -191,6 +229,54 @@ service cloud.firestore {
          isValidOptionalString(roster, 'controller', 200));
     }
 
+    function isValidApprovalMap(approval) {
+      return approval == null ||
+        (approval is map &&
+         approval.keys().size() <= 15 &&
+         ('version' in approval) &&
+         isNumberValue(approval.version) &&
+         approval.version >= 1 &&
+         isValidOptionalTimeValue(approval, 'approvedAt') &&
+         ('approvedByUid' in approval) &&
+         approval.approvedByUid is string &&
+         approval.approvedByUid.size() >= 1 &&
+         approval.approvedByUid.size() <= 128 &&
+         ('approvedByName' in approval) &&
+         approval.approvedByName is string &&
+         approval.approvedByName.size() >= 1 &&
+         approval.approvedByName.size() <= 100 &&
+         isValidOptionalString(approval, 'approvedByRole', 100) &&
+         isValidOptionalString(approval, 'approvedByEmail', 200) &&
+         isValidOptionalMap(approval, 'itemFingerprints', 300) &&
+         isValidOptionalMap(approval, 'approvedSnapshots', 300) &&
+         isValidOptionalList(approval, 'orderedItemIds', 300) &&
+         isValidOptionalNumber(approval, 'departureCountAtApproval') &&
+         isValidOptionalNumber(approval, 'itemCount'));
+    }
+
+    function isUnapprovedScheduleCreate(data) {
+      return data.get('approval', null) == null &&
+        (data.get('approvalHistory', null) == null ||
+          (data.approvalHistory is list && data.approvalHistory.size() == 0)) &&
+        data.get('approvedAt', null) == null &&
+        data.get('status', 'open') == 'open';
+    }
+
+    function isApprovalFieldsUnchanged(newData, oldData) {
+      return newData.get('approval', null) == oldData.get('approval', null) &&
+        newData.get('approvalHistory', null) == oldData.get('approvalHistory', null) &&
+        newData.get('approvedAt', null) == oldData.get('approvedAt', null) &&
+        newData.get('status', 'open') == oldData.get('status', 'open');
+    }
+
+    function isAuthorizedApprovalWrite(data) {
+      return isAuthorizedApprover() &&
+        (data.get('approval', null) == null ||
+          (data.approval is map &&
+           ('approvedByUid' in data.approval) &&
+           data.approval.approvedByUid == request.auth.uid));
+    }
+
     // ===============================================================
     // Domain Validators (Used in BOTH create and update)
     // ===============================================================
@@ -199,12 +285,16 @@ service cloud.firestore {
       return isValidDateId(date) &&
         data is map &&
         data.keys().size() >= 1 &&
-        data.keys().size() <= 20 &&
+        data.keys().size() <= 25 &&
         (!('date' in data) || data.date == null || (data.date is string && data.date == date)) &&
         (!('status' in data) || (data.status is string && data.status in ['open', 'locked'])) &&
         (!('dutyRoster' in data) || isValidRosterMap(data.dutyRoster)) &&
         (!('commandPostRoster' in data) || isValidRosterMap(data.commandPostRoster)) &&
+        isValidOptionalString(data, 'rosterText', 20000) &&
         isValidOptionalTimeValue(data, 'approvedAt') &&
+        (!('approval' in data) || isValidApprovalMap(data.approval)) &&
+        isValidOptionalList(data, 'approvalHistory', 60) &&
+        isValidOptionalList(data, 'departureNotices', 60) &&
         isValidOptionalTimeValue(data, 'createdAt') &&
         isValidOptionalTimeValue(data, 'updatedAt');
     }
@@ -214,7 +304,7 @@ service cloud.firestore {
         isValidId(itemId, 128) &&
         data is map &&
         data.keys().size() >= 1 &&
-        data.keys().size() <= 45 &&
+        data.keys().size() <= 55 &&
         isValidOptionalString(data, 'id', 128) &&
         isValidOptionalString(data, 'date', 20) &&
         (!('reviewStatus' in data) || (data.reviewStatus is string && data.reviewStatus in ['pending', 'approved', 'rejected'])) &&
@@ -245,6 +335,15 @@ service cloud.firestore {
         isValidOptionalMap(data, 'conflictAck', 10) &&
         isValidOptionalString(data, 'rawTextOverride', 20000) &&
         isValidOptionalList(data, 'diagnosticWarnings', 100) &&
+        isValidOptionalString(data, 'kind', 20) &&
+        isValidOptionalNumber(data, 'durationMinutes') &&
+        isValidOptionalList(data, 'attendees', 200) &&
+        isValidOptionalList(data, 'carryItems', 100) &&
+        isValidOptionalBool(data, 'needVehicle') &&
+        isValidOptionalString(data, 'remark', 5000) &&
+        isValidOptionalMap(data, 'lastChange', 10) &&
+        isValidOptionalList(data, 'changeHistory', 50) &&
+        isValidOptionalMap(data, 'cancelledAfterApproval', 10) &&
         isValidOptionalTimeValue(data, 'createdAt') &&
         isValidOptionalTimeValue(data, 'updatedAt');
     }
@@ -270,8 +369,8 @@ service cloud.firestore {
         isValidOptionalString(data, 'description', 1000) &&
         isValidOptionalString(data, 'icon', 20) &&
         isValidOptionalBool(data, 'isCustom') &&
-        isValidOptionalMap(data, 'item', 45) &&
-        isValidOptionalMap(data, 'template', 45) &&
+        isValidOptionalMap(data, 'item', 55) &&
+        isValidOptionalMap(data, 'template', 55) &&
         isValidOptionalTimeValue(data, 'createdAt') &&
         isValidOptionalTimeValue(data, 'updatedAt');
     }
@@ -301,9 +400,14 @@ service cloud.firestore {
     // 1. Daily Schedule Header Documents: /schedules/{date}
     match /schedules/{date} {
       allow read: if true;
-      allow create: if isValidDailySchedule(request.resource.data, date);
-      allow update: if isValidDailySchedule(request.resource.data, date);
-      allow delete: if isValidDateId(date);
+      allow create: if isValidDailySchedule(request.resource.data, date) &&
+        (isUnapprovedScheduleCreate(request.resource.data) ||
+         isAuthorizedApprovalWrite(request.resource.data));
+      allow update: if isValidDailySchedule(request.resource.data, date) &&
+        (isApprovalFieldsUnchanged(request.resource.data, resource.data) ||
+         isAuthorizedApprovalWrite(request.resource.data));
+      allow delete: if isValidDateId(date) &&
+        (isUnapprovedScheduleCreate(resource.data) || isAuthorizedApprover());
 
       // 2. Daily Schedule Items Subcollection: /schedules/{date}/items/{itemId}
       match /items/{itemId} {
