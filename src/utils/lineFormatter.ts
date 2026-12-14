@@ -2,6 +2,7 @@ import dayjs from 'dayjs';
 import 'dayjs/locale/zh-tw';
 import type { DailyScheduleDoc, ScheduleItem } from '../types/schedule';
 import {
+  isValidHhmm,
   KIND_META,
   SECTION_META,
   remarkOf,
@@ -103,7 +104,14 @@ export function stripDuplicateLeadingTime(
 ): string {
   let t = (rawTitle || '').trim().replace(/^(?:[📋📌]\s*)+/u, '').trim();
   if (!t) return '';
-  if (!startTime || !/^\d{4}$/.test(startTime)) {
+  if (!startTime || !isValidHhmm(startTime)) {
+    if (endTime && isValidHhmm(endTime)) {
+      const eh = endTime.slice(0, 2);
+      const em = endTime.slice(2);
+      const endOnlyRe = new RegExp(`^至\\s*(?:${endTime}|${Number(eh)}[:：]${em}|${eh}[:：]${em})\\s+`);
+      const strippedEnd = t.replace(endOnlyRe, '').trim();
+      if (strippedEnd) return strippedEnd;
+    }
     const strippedTbd = t.replace(/^(?:時間待定|待定|時間待確認|待確認)\s+/, '').trim();
     return strippedTbd || t;
   }
@@ -112,7 +120,7 @@ export function stripDuplicateLeadingTime(
   const startPat = `(?:${startTime}|${Number(sh)}[:：]${sm}|${sh}[:：]${sm})`;
   const anyEndPat = `(?:\\d{4}|\\d{1,2}[:：]\\d{2})`;
   const endPat =
-    endTime && /^\d{4}$/.test(endTime)
+    endTime && isValidHhmm(endTime)
       ? `(?:${endTime}|${Number(endTime.slice(0, 2))}[:：]${endTime.slice(2)}|${endTime.slice(0, 2)}[:：]${endTime.slice(2)}|${anyEndPat})`
       : anyEndPat;
   const fullPat = `${startPat}(?:\\s*[-－—–~～至到]\\s*${endPat})?`;
@@ -144,7 +152,7 @@ export function formatSingleItemToLine(
   const u = toUnified(item);
   const lines: string[] = [];
   const icon = KIND_META[u.kind].icon;
-  const cleanedTitle = stripDuplicateLeadingTime(item.title, item.startTime, u.endTime);
+  const cleanedTitle = stripDuplicateLeadingTime(item.title, u.startTime, u.endTime);
   const displayTitle = cleanedTitle || item.title.trim() || '（未填名稱）';
   const locSep = item.routeMode === 'route' ? ' ➡️ ' : '、';
   const locText = formatLocationsSmart(u.locations, locSep);

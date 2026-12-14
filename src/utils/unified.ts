@@ -82,19 +82,82 @@ export const KIND_META: Record<ItemKind, { label: string; icon: '📌' | '📋';
   task: { label: '行程', icon: '📋', badge: 'bg-emerald-100 text-emerald-900 ring-emerald-300' },
 };
 
-/** "0830" → "08:30"（給 <input type="time"> 用） */
-export function hhmmToInput(t: string): string {
-  return /^\d{4}$/.test(t) ? `${t.slice(0, 2)}:${t.slice(2)}` : '';
+const VALID_HHMM_RE = /^(?:[01]\d|2[0-3])[0-5]\d$/;
+
+/** 檢查是否為合法存在的 24 小時制四碼時間（0000～2359，不含 2400 或 2599 等不存在時間） */
+export function isValidHhmm(t: string | undefined | null): t is string {
+  return typeof t === 'string' && VALID_HHMM_RE.test(t);
 }
 
-/** "08:30" → "0830" */
+export type ParsedTimeInput =
+  | { status: 'empty'; hhmm: '' }
+  | { status: 'valid'; hhmm: string }
+  | { status: 'invalid_format' | 'invalid_range'; hhmm: ''; message: string };
+
+/**
+ * 解析手機數字鍵盤輸入（例：0830）或貼上含冒號時間（例：08:30、8:30、全形０８：３０）
+ * - 空字串 → empty（保持留空，絕不自動補 0000）
+ * - 格式不符或超出 00:00～23:59 → 回傳明確錯誤原因
+ */
+export function parseTimeInput(raw: string | undefined | null): ParsedTimeInput {
+  const original = (raw ?? '').trim();
+  if (!original) return { status: 'empty', hhmm: '' };
+
+  const normalized = original
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[：]/g, ':')
+    .trim();
+
+  if (!normalized) return { status: 'empty', hhmm: '' };
+
+  const colonMatch = normalized.match(/^(\d{1,2}):(\d{2})$/);
+  if (colonMatch) {
+    const hh = Number(colonMatch[1]);
+    const mm = Number(colonMatch[2]);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+      return {
+        status: 'invalid_range',
+        hhmm: '',
+        message: `不存在的時間「${original}」（小時須為 00～23、分鐘須為 00～59）`,
+      };
+    }
+    return { status: 'valid', hhmm: `${String(hh).padStart(2, '0')}${colonMatch[2]}` };
+  }
+
+  const fourDigitMatch = normalized.match(/^(\d{2})(\d{2})$/);
+  if (fourDigitMatch) {
+    const hh = Number(fourDigitMatch[1]);
+    const mm = Number(fourDigitMatch[2]);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+      return {
+        status: 'invalid_range',
+        hhmm: '',
+        message: `不存在的時間「${original}」（小時須為 00～23、分鐘須為 00～59）`,
+      };
+    }
+    return { status: 'valid', hhmm: `${fourDigitMatch[1]}${fourDigitMatch[2]}` };
+  }
+
+  return {
+    status: 'invalid_format',
+    hhmm: '',
+    message: `時間格式無效「${original}」（請輸入 4 碼如 0830，或貼上 08:30）`,
+  };
+}
+
+/** "0830" → "08:30"（僅合法 0000～2359 才轉換） */
+export function hhmmToInput(t: string): string {
+  return isValidHhmm(t) ? `${t.slice(0, 2)}:${t.slice(2)}` : '';
+}
+
+/** "08:30" / "0830" → "0830"（僅合法 0000～2359 才回傳，否則空字串） */
 export function inputToHhmm(v: string): string {
-  const m = v.match(/^(\d{1,2}):(\d{2})/);
-  if (!m) return '';
-  return `${m[1].padStart(2, '0')}${m[2]}`;
+  const p = parseTimeInput(v);
+  return p.status === 'valid' ? p.hhmm : '';
 }
 
 export function computeEndTime(start: string, durationMinutes: number | null | undefined): string {
+  if (!isValidHhmm(start)) return '';
   const s = parseTimeToMinutes(start);
   if (s === null || !durationMinutes || durationMinutes <= 0) return '';
   const e = s + durationMinutes;
@@ -109,14 +172,6 @@ export function formatDuration(mins: number | null | undefined): string {
   if (h && m) return `${h}小時${m}分`;
   if (h) return `${h}小時`;
   return `${m}分鐘`;
-}
-
-function legacyDuration(item: ScheduleItem): number | null {
-  if (item.durationMinutes && item.durationMinutes > 0) return item.durationMinutes;
-  const s = parseTimeToMinutes(item.startTime);
-  const e = item.endTime ? parseTimeToMinutes(item.endTime) : null;
-  if (s === null || e === null || e <= s) return null;
-  return e - s;
 }
 
 function legacyAttendees(item: ScheduleItem, host: string): string[] {
@@ -148,26 +203,51 @@ function legacyAttendees(item: ScheduleItem, host: string): string[] {
 
 export function toUnified(item: ScheduleItem): UnifiedView {
   const kind = kindOf(item);
-  const duration = legacyDuration(item);
-  const endTime = item.endTime || computeEndTime(item.startTime, duration);
+  const rawStart = item.isTBD ? '' : (item.startTime || '').trim();
+  const validStart = isValidHhmm(rawStart) ? rawStart : '';
+
+  const rawEnd = typeof item.endTime === 'string' ? item.endTime.trim() : '';
+  // 僅當舊版資料從未存過 endTime 欄位（undefined）時才由 durationMinutes 推算；若已明確存為 "" 代表留空，絕不補回原時間
+  const legacyInferredEnd =
+    typeof item.endTime === 'string'
+      ? ''
+      : validStart
+        ? computeEndTime(validStart, item.durationMinutes)
+        : '';
+  const candidateEnd = isValidHhmm(rawEnd) ? rawEnd : isValidHhmm(legacyInferredEnd) ? legacyInferredEnd : '';
+  const validEnd =
+    validStart && candidateEnd
+      ? candidateEnd > validStart
+        ? candidateEnd
+        : ''
+      : candidateEnd;
+
+  const sMin = validStart ? parseTimeToMinutes(validStart) : null;
+  const eMin = validEnd ? parseTimeToMinutes(validEnd) : null;
+  const duration = sMin !== null && eMin !== null && eMin > sMin ? eMin - sMin : null;
+
   const host = item.host?.rankName?.trim() || '';
   const vehicles = (item.vehicleGroups || []).flatMap((g) => g.vehicles || []).filter((v) => v.plate?.trim());
   const carry = Array.isArray(item.carryItems)
     ? item.carryItems
     : [...(item.documents || []), ...(item.tools || []), ...(item.uniforms || [])];
 
+  const timeLabel = isTimeUnconfirmed(item)
+    ? `待確認${rawTimeOf(item) ? `（原文：${rawTimeOf(item)}）` : ''}`
+    : validStart && validEnd
+      ? `${validStart}-${validEnd}`
+      : validStart
+        ? validStart
+        : validEnd
+          ? `至${validEnd}`
+          : '時間待定';
+
   return {
     kind,
     kindLabel: KIND_META[kind].label,
-    timeLabel: isTimeUnconfirmed(item)
-      ? `待確認${rawTimeOf(item) ? `（原文：${rawTimeOf(item)}）` : ''}`
-      : item.isTBD || !item.startTime
-        ? '時間待定'
-        : endTime
-          ? `${item.startTime}-${endTime}`
-          : item.startTime,
-    startTime: item.startTime,
-    endTime,
+    timeLabel,
+    startTime: validStart,
+    endTime: validEnd,
     durationMinutes: duration,
     durationLabel: formatDuration(duration),
     locations: item.locations || [],
@@ -198,7 +278,7 @@ export const SECTION_META: Record<
 export const SECTION_ORDER: DaySection[] = ['morning', 'afternoon', 'evening', 'tbd'];
 
 export function sectionOfTime(startTime: string, isTBD: boolean): DaySection {
-  if (isTBD || !/^\d{4}$/.test(startTime)) return 'tbd';
+  if (isTBD || !isValidHhmm(startTime)) return 'tbd';
   if (startTime < '1200') return 'morning';
   if (startTime < '1800') return 'afternoon';
   return 'evening';
@@ -213,8 +293,8 @@ export function sectionOf(item: ScheduleItem): DaySection {
  * 網頁顯示與 LINE／簡訊匯出共用這一個排序，確保順序完全一致。
  */
 export function compareItems(a: ScheduleItem, b: ScheduleItem): number {
-  const aT = a.isTBD || !/^\d{4}$/.test(a.startTime) ? '9999' : a.startTime;
-  const bT = b.isTBD || !/^\d{4}$/.test(b.startTime) ? '9999' : b.startTime;
+  const aT = a.isTBD || !isValidHhmm(a.startTime) ? '9999' : a.startTime;
+  const bT = b.isTBD || !isValidHhmm(b.startTime) ? '9999' : b.startTime;
   if (aT !== bT) return aT.localeCompare(bT);
   if ((a.sortOrder || 0) !== (b.sortOrder || 0)) return (a.sortOrder || 0) - (b.sortOrder || 0);
   if ((a.createdAt || 0) !== (b.createdAt || 0)) return (a.createdAt || 0) - (b.createdAt || 0);
@@ -276,14 +356,16 @@ export function createBlankUnifiedItem(date: string, kind: ItemKind = 'task'): S
   };
 }
 
-/** 舊資料轉為可編輯的統一格式（帶入推導值，保留原欄位） */
+/** 資料轉為可編輯的統一格式（已清空的時間保持留空，不補回舊時間或 00:00） */
 export function normalizeForEdit(item: ScheduleItem): ScheduleItem {
   const u = toUnified(item);
   return {
     ...item,
     kind: u.kind,
-    durationMinutes: u.durationMinutes ?? undefined,
+    startTime: u.startTime,
     endTime: u.endTime,
+    isTBD: !u.startTime,
+    durationMinutes: u.durationMinutes ?? undefined,
     attendees: [...u.attendees],
     carryItems: [...u.carryItems],
     needVehicle: u.needVehicle,

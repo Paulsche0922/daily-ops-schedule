@@ -2,9 +2,9 @@ import type { ScheduleItem } from '../types/schedule';
 import { stripDuplicateLeadingTime } from './lineFormatter';
 import {
   buildTimeConfirmWarnings,
-  computeEndTime,
   createBlankUnifiedItem,
   isTimeUnconfirmed,
+  isValidHhmm,
   KIND_META,
   newItemId,
   rawTimeOf,
@@ -18,8 +18,8 @@ export function isCopyableScheduleItem(it: ScheduleItem): boolean {
 
 export function makeScheduleDupSignature(it: ScheduleItem): string {
   const u = toUnified(it);
-  const timeKey = it.isTBD || !it.startTime ? 'TBD' : it.startTime;
-  const cleanTitle = (stripDuplicateLeadingTime(it.title || '', it.startTime, u.endTime) || it.title || '')
+  const timeKey = u.startTime ? u.startTime : u.endTime ? `~${u.endTime}` : 'TBD';
+  const cleanTitle = (stripDuplicateLeadingTime(it.title || '', u.startTime, u.endTime) || it.title || '')
     .replace(/\s+/g, '')
     .toLowerCase();
   return `${timeKey}|${cleanTitle}`;
@@ -41,9 +41,9 @@ export function cloneScheduleItemToDate(
   const base = createBlankUnifiedItem(targetDate, kind);
   const deep = JSON.parse(JSON.stringify(src)) as ScheduleItem;
   const unconfirmed = isTimeUnconfirmed(src);
-  const hasValidStart = !src.isTBD && /^\d{4}$/.test(src.startTime || '');
-  const startTime = hasValidStart ? src.startTime : '';
-  const endTime = hasValidStart ? u.endTime || computeEndTime(startTime, u.durationMinutes) : '';
+  const hasValidStart = isValidHhmm(u.startTime);
+  const startTime = hasValidStart ? u.startTime : '';
+  const endTime = isValidHhmm(u.endTime) ? u.endTime : '';
   const cleanedTitle = (stripDuplicateLeadingTime(src.title || '', startTime, endTime) || src.title || '').trim();
 
   const vehicleGroups = Array.isArray(deep.vehicleGroups)

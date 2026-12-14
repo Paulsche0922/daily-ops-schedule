@@ -114,21 +114,22 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
 
   const u = toUnified(item);
   const remark = remarkOf(item);
-  const showStart = pendingTime ? pendingTime.startTime : item.startTime;
-  const showTbd = pendingTime ? pendingTime.isTBD : item.isTBD;
+  const showStart = pendingTime ? pendingTime.startTime : u.startTime;
+  const showTbd = pendingTime ? pendingTime.isTBD : !u.startTime && !u.endTime;
   const meta = KIND_META[u.kind];
   const [copied, setCopied] = useState(false);
   const locText = formatLocationsSmart(u.locations, item.routeMode === 'route' ? ' ➡️ ' : '、');
   const displayTitle = stripDuplicateLeadingTime(item.title, showStart, u.endTime) || item.title.trim() || '（未填名稱）';
 
-  const compactTimeText =
-    showTbd || !showStart
-      ? !pendingTime && isTimeUnconfirmed(item)
-        ? '待確認'
-        : '待定'
-      : !pendingTime && u.endTime
-        ? `${showStart}-${u.endTime}`
-        : showStart;
+  const compactTimeText = pendingTime
+    ? pendingTime.isTBD || !pendingTime.startTime
+      ? '待定'
+      : pendingTime.startTime
+    : isTimeUnconfirmed(item)
+      ? '待確認'
+      : u.timeLabel === '時間待定'
+        ? '待定'
+        : u.timeLabel;
 
   const handleCopy = async () => {
     const ok = await copyText(formatSingleItemToLine(item, { includePhone, compact: false }));
@@ -188,7 +189,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
               className={`font-mono text-sm font-extrabold sm:text-base ${
                 pendingTime
                   ? 'rounded-md bg-amber-200 px-1.5 py-0.5 text-amber-950'
-                  : showTbd || !showStart
+                  : showTbd
                     ? 'text-amber-700'
                     : 'text-slate-900'
               }`}
