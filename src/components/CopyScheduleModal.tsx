@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-tw';
-import { ArrowRight, Calendar, CheckSquare, History, Inbox } from 'lucide-react';
+import { Calendar, CheckSquare, History, Inbox } from 'lucide-react';
 import { ModalDialog } from './ModalDialog';
 import { batchSaveDayItems, fetchDailyScheduleItems } from '../services/storageService';
 import type { ScheduleItem } from '../types/schedule';
@@ -47,7 +47,7 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
   const [loadedSourceItems, setLoadedSourceItems] = useState<ScheduleItem[]>([]);
   const [targetItems, setTargetItems] = useState<ScheduleItem[]>(currentBoardActiveItems);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [loadingSource, setLoadingSource] = useState(false);
+  const [loadingSource, setLoadingSource] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -74,9 +74,6 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
 
     void Promise.resolve().then(() => {
       if (!active || seq !== fetchSeqRef.current) return;
-      setLoadingSource(true);
-      setErrorMsg('');
-
       return Promise.all([
         fetchDailyScheduleItems(sourceDate),
         targetDate === currentBoardDate
@@ -135,22 +132,32 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
 
   const quickSourceOptions = useMemo(() => {
     const base = isValidDate(targetDate) ? dayjs(targetDate) : dayjs();
-    return [
-      { offset: 1, label: '目標前 1 日', date: base.subtract(1, 'day').format('YYYY-MM-DD') },
-      { offset: 2, label: '前 2 日', date: base.subtract(2, 'day').format('YYYY-MM-DD') },
-      { offset: 3, label: '前 3 日', date: base.subtract(3, 'day').format('YYYY-MM-DD') },
-      { offset: 7, label: '7 天前', date: base.subtract(7, 'day').format('YYYY-MM-DD') },
-    ];
+    return [1, 2, 3, 7, 14, 30].map(offset => ({
+      offset,
+      label: offset === 1 ? '前一日' : offset + ' 天前',
+      date: base.subtract(offset, 'day').format('YYYY-MM-DD'),
+    }));
   }, [targetDate]);
 
+  // 換日時立即撤掉上一批勾選，避免在新來源讀取完成前送出舊資料。
+  const resetPreview = () => {
+    setLoadedSourceItems([]);
+    setSelectedIds(new Set());
+    setErrorMsg('');
+    setLoadingSource(true);
+  };
+
   const handleSourceChange = (nextSource: string) => {
-    if (!isValidDate(nextSource)) return;
+    if (!isValidDate(nextSource) || submitting) return;
     setSourceManuallyPicked(true);
+    if (nextSource === sourceDate) return;
+    resetPreview();
     setSourceDate(nextSource);
   };
 
   const handleTargetChange = (nextTarget: string) => {
-    if (!isValidDate(nextTarget)) return;
+    if (!isValidDate(nextTarget) || submitting || nextTarget === targetDate) return;
+    resetPreview();
     setTargetDate(nextTarget);
     if (!sourceManuallyPicked) {
       setSourceDate(dayjs(nextTarget).subtract(1, 'day').format('YYYY-MM-DD'));
@@ -220,16 +227,16 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
         if (!submitting) onClose();
       }}
       allowLightDismiss={!submitting}
-      title="📥 從其他日期複製行程"
-      subtitle="先選來源日期與預覽勾選項目；確認後只新增到目標日，不覆蓋既有行程"
+      title="從其他日期複製"
+      subtitle="只新增勾選的行程，保留兩日原有內容，不帶核定狀態。"
       maxWidthClass="w-full max-w-2xl"
       footer={
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex items-center justify-end gap-2">
           <button
             type="button"
             disabled={submitting}
             onClick={onClose}
-            className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="min-h-[48px] rounded-xl border border-slate-300 shrink-0 bg-white px-3 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             取消
           </button>
@@ -237,11 +244,10 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
             type="submit"
             form={formId}
             disabled={!canSubmit}
-            className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-5 text-base font-extrabold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+            className="flex min-h-[52px] min-w-0 flex-1 flex-col items-center justify-center rounded-xl bg-emerald-700 px-1 py-1 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
           >
-            {submitting
-              ? '複製新增中…'
-              : `確認複製 ${selectedItems.length} 筆到 ${dayjs(targetDate).format('MM/DD')}`}
+            <span>{submitting ? '複製新增中…' : `確認複製 ${selectedItems.length} 筆`}</span>
+            <span className="text-xs font-semibold tabular-nums">{sourceDate} → {targetDate}</span>
           </button>
         </div>
       }
@@ -254,35 +260,12 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
         }}
         className="space-y-3.5"
       >
-        {/* 來源與目標日期清楚對照橫幅 */}
-        <div className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/80 p-3 text-slate-900">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <span className="block text-xs font-bold text-indigo-800">來源日期（不修改來源資料）</span>
-              <strong className="font-mono text-base font-extrabold text-slate-950">
-                {dayjs(sourceDate).format('YYYY/MM/DD（dd）')}
-              </strong>
-            </div>
-            <ArrowRight className="h-5 w-5 shrink-0 text-indigo-600" aria-hidden="true" />
-            <div className="min-w-0 text-right sm:text-left">
-              <span className="block text-xs font-bold text-emerald-800">目標日期（只新增、不覆蓋）</span>
-              <strong className="font-mono text-base font-extrabold text-emerald-950">
-                {dayjs(targetDate).format('YYYY/MM/DD（dd）')}
-              </strong>
-            </div>
-          </div>
-          <p className="mt-2 border-t border-indigo-200/70 pt-2 text-xs font-semibold leading-relaxed text-slate-700">
-            目標日（{dayjs(targetDate).format('MM/DD')}）目前已有{' '}
-            <strong className="text-slate-950">{targetItems.length}</strong> 筆行程；複製後只會新增勾選項目，不覆蓋、不刪除既有行程，也不複製鎖定或審核狀態。
-          </p>
-        </div>
-
         {/* 來源日期與目標日期選擇器 */}
-        <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50 p-3">
+        <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50 p-2 sm:p-3">
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <div>
               <label htmlFor={`${uid}-source-date`} className="mb-1 block text-sm font-extrabold text-slate-900">
-                來源日期（預設目標前一日，可改選更早日期）
+                來源日期（可選更早日期）
               </label>
               <div className="relative flex items-center">
                 <Calendar
@@ -293,6 +276,7 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
                   id={`${uid}-source-date`}
                   name="sourceDate"
                   type="date"
+                  disabled={submitting}
                   value={sourceDate}
                   onChange={(e) => handleSourceChange(e.target.value)}
                   className="min-h-[48px] w-full rounded-xl border border-slate-400 bg-white pl-9 pr-3 font-mono text-base font-bold text-slate-900"
@@ -302,7 +286,7 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
 
             <div>
               <label htmlFor={`${uid}-target-date`} className="mb-1 block text-sm font-extrabold text-slate-900">
-                目標日期（預設目前選取的日期）
+                目標日期{!loadingSource && !sameDateError && !errorMsg && `（已有 ${targetItems.length} 筆）`}
               </label>
               <div className="relative flex items-center">
                 <Calendar
@@ -313,6 +297,7 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
                   id={`${uid}-target-date`}
                   name="targetDate"
                   type="date"
+                  disabled={submitting}
                   value={targetDate}
                   onChange={(e) => handleTargetChange(e.target.value)}
                   className="min-h-[48px] w-full rounded-xl border border-emerald-500 bg-white pl-9 pr-3 font-mono text-base font-bold text-slate-900"
@@ -323,24 +308,25 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
 
           {/* 相對於目標日的快捷來源日期 */}
           <div className="space-y-1">
-            <span className="block text-xs font-bold text-slate-600">快速切換來源日期（依目標日往前推算）：</span>
-            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4" role="group" aria-label="快速切換來源日期">
+            <span className="block text-xs font-bold text-slate-600">從目標日往前選</span>
+            <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6" role="group" aria-label="快速切換來源日期">
               {quickSourceOptions.map((opt) => {
                 const active = sourceDate === opt.date;
                 return (
                   <button
                     key={opt.offset}
                     type="button"
+                    disabled={submitting}
                     aria-pressed={active}
                     onClick={() => handleSourceChange(opt.date)}
-                    className={`min-h-[44px] rounded-xl border px-2.5 py-1.5 text-xs font-extrabold transition ${
+                    className={`min-h-[44px] rounded-xl border px-1 py-1.5 text-xs font-extrabold transition ${
                       active
                         ? 'border-indigo-700 bg-indigo-700 text-white'
                         : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
                     }`}
                   >
                     <span className="block">{opt.label}</span>
-                    <span className="font-mono text-[13px]">{dayjs(opt.date).format('MM/DD（dd）')}</span>
+                    <span className="font-mono text-[13px]">{dayjs(opt.date).format('MM/DD')}</span>
                   </button>
                 );
               })}
@@ -377,16 +363,16 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
           >
             <Inbox className="mx-auto h-8 w-8 text-slate-400" aria-hidden="true" />
             <p className="text-base font-extrabold text-slate-800">
-              來源日期 {dayjs(sourceDate).format('YYYY/MM/DD（dd）')} 沒有可複製的行程
+              {dayjs(sourceDate).format('YYYY/MM/DD')} 沒有可複製的行程
             </p>
             <p className="text-xs font-semibold text-slate-600">
-              請點選上方快捷日期或打開「來源日期」選擇更早有行程的日期。
+              請改選其他來源日期。
             </p>
           </div>
         ) : (
           <fieldset className="space-y-2.5">
             <legend className="text-sm font-extrabold text-slate-900">
-              預覽並勾選要複製的行程（來源 {dayjs(sourceDate).format('MM/DD')} 共 {sourceItems.length} 筆）
+              勾選要複製的行程（共 {sourceItems.length} 筆）
             </legend>
 
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5">
