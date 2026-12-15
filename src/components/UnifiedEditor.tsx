@@ -1,7 +1,8 @@
 import { TimeChoices } from './TimeChoices';
+import { DatePickerField } from './DatePickerField';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
-import { AlertTriangle, ArrowRight, Calendar, ChevronDown, ChevronUp, Phone, Plus, Trash2, Undo2, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Calendar, Check, ChevronDown, ChevronUp, Phone, Plus, Trash2, Undo2, X } from 'lucide-react';
 import {
   getAllPlaces,
   getAreas,
@@ -22,12 +23,14 @@ import {
   upsertSavedItem,
   vehicleIconFor,
 } from '../services/personalDictService';
-import type { ItemKind, PersonalDictionary, QuickKey, SavedItemTemplate, ScheduleItem, VehicleEntry } from '../types/schedule';
+import { fetchDailyScheduleDoc, fetchDailyScheduleItems } from '../services/storageService';
+import type { ItemKind, PersonalDictionary, QuickKey, SavedItemTemplate, ScheduleItem, VehicleEntry, VehicleStatus } from '../types/schedule';
 import { checkCandidateConflicts, normalizePersonKey } from '../utils/conflictEngine';
 import { formatSingleItemToLine, getSmartLocationLabels, stripDuplicateLeadingTime } from '../utils/lineFormatter';
 import { formatCarry, looksLikeGroupEntry, normalizePlate, splitCarry } from '../utils/dictPaste';
 import {
   clearTimeConfirmWarnings,
+  hasAnyVehicleData,
   isTimeUnconfirmed,
   isValidHhmm,
   KIND_META,
@@ -36,6 +39,7 @@ import {
   parseTimeInput,
   splitMulti,
   toUnified,
+  vehicleStatusOf,
 } from '../utils/unified';
 import { ModalDialog } from './ModalDialog';
 
@@ -348,22 +352,28 @@ function initialEndRawOf(v: ScheduleItem): string {
   return '';
 }
 
-/** 送出前整理為最終統一格式（直接上表，不設審核；時間待定亦可直接上表） */
+/** 送出前整理為最終統一格式（直接上表，不設審核；時間待定與車輛資料暫定亦可直接上表） */
 export function finalizeItem(v: ScheduleItem): ScheduleItem {
   const kind: ItemKind = v.kind ?? 'task';
   const host = v.host?.rankName?.trim() || '';
-  const vehicles = getVehicles(v)
-    .filter((x) => x.plate.trim())
-    .map((x) => ({
-      ...x,
-      plate: x.plate.trim().toUpperCase(),
-      commander: x.commander.trim(),
-      driver: x.driver.trim(),
-      assemblyPoint: (x.assemblyPoint || '').trim() || undefined,
-      destination: (x.destination || '').trim() || undefined,
-      vehicleType: (x.vehicleType || '').trim() || undefined,
-      operatingUnit: x.operatingUnit || x.custodianUnit,
-    }));
+  const vehicleStatus: VehicleStatus = vehicleStatusOf(v);
+  const needVehicle = vehicleStatus !== 'none';
+  const vehicles = needVehicle
+    ? getVehicles(v)
+        .map((x) => ({
+          ...x,
+          plate: x.plate.trim().toUpperCase(),
+          custodianUnit: x.custodianUnit.trim(),
+          commander: x.commander.trim(),
+          driver: x.driver.trim(),
+          assemblyPoint: (x.assemblyPoint || '').trim() || undefined,
+          destination: (x.destination || '').trim() || undefined,
+          vehicleType: (x.vehicleType || '').trim() || undefined,
+          operatingUnit: (x.operatingUnit || x.custodianUnit).trim(),
+          note: (x.note || '').trim() || undefined,
+        }))
+        .filter((x) => (vehicleStatus === 'pending' ? hasAnyVehicleData(x) : Boolean(x.plate)))
+    : [];
   const icon =
     kind === 'meeting'
       ? '📌'
@@ -414,7 +424,9 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
       : v.diagnosticWarnings;
 
   return {
-    ...withVehicles(v, v.needVehicle ? vehicles : []),
+    ...withVehicles(v, vehicles),
+    needVehicle,
+    vehicleStatus,
     kind,
     categoryIcon: icon,
     title: cleanedTitle,
@@ -466,6 +478,7 @@ export function buildSavedTemplate(item: ScheduleItem): SavedItemTemplate {
       attendees: f.attendees,
       carryItems: f.carryItems,
       needVehicle: f.needVehicle,
+      vehicleStatus: f.vehicleStatus,
       vehicleGroups: f.vehicleGroups,
       remark: f.remark,
       diagnosticWarnings: f.diagnosticWarnings,
@@ -680,6 +693,12 @@ export interface UnifiedEditorFormProps {
   inModal?: boolean;
   /** 純常用行程範本編輯模式（不強制填開始時間、不顯示「同時存成常用」勾選框） */
   templateOnly?: boolean;
+  /** 表單最上方顯示可點選的「行程日期」月曆欄位（新增行程／會議時啟用） */
+  allowDatePick?: boolean;
+  /** 目前日表原本所選日期（供顯示已改期或切回原日表） */
+  defaultDate?: string;
+  /** 行程日期下方附加資訊（例：已有幾筆、已核定提醒） */
+  dateHelperText?: React.ReactNode;
 }
 
 export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
@@ -691,6 +710,9 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   onCancel,
   inModal = false,
   templateOnly = false,
+  allowDatePick = false,
+  defaultDate,
+  dateHelperText,
 }) => {
   const uid = useId();
   const [dict, setDict] = useState<PersonalDictionary>(() => getPersonalDictionary());
@@ -706,10 +728,12 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   const [carryQty, setCarryQty] = useState('');
   const [carryErr, setCarryErr] = useState('');
   const [carryPending, setCarryPending] = useState<{ name: string; qty: string } | null>(null);
-  // 派車：選「＋新車」的車輛、略過存檔的車號、剛移除可回復的車輛
+  // 派車：選「＋新車」的車輛、略過存檔的車號、剛移除可回復的車輛、車輛明細展開與確認提示
   const [manualVeh, setManualVeh] = useState<string[]>([]);
   const [vehSkip, setVehSkip] = useState<string[]>([]);
   const [removedVehicles, setRemovedVehicles] = useState<{ index: number; vehicle: VehicleEntry }[]>([]);
+  const [vehicleDetailsOpen, setVehicleDetailsOpen] = useState(false);
+  const [vehicleConfirmErrs, setVehicleConfirmErrs] = useState<string[]>([]);
 
   const [attDraftText, setAttDraftText] = useState('');
   const [showPreview, setShowPreview] = useState(true);
@@ -738,6 +762,11 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     setCarrySel('');
     setCarryName('');
     setCarryQty('');
+    setManualVeh([]);
+    setVehSkip([]);
+    setRemovedVehicles([]);
+    setVehicleDetailsOpen(false);
+    setVehicleConfirmErrs([]);
     setStartTouched(false);
     setEndTouched(false);
     setSubmitAttempted(false);
@@ -747,6 +776,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   useEffect(() => subscribePersonalDictionary(() => setDict(getPersonalDictionary())), []);
 
   const kind: ItemKind = value.kind ?? 'task';
+  const vehicleStatus: VehicleStatus = vehicleStatusOf(value);
   const vehicles = getVehicles(value);
   const finalPreview = useMemo(() => finalizeItem(value), [value]);
   const lineText = useMemo(
@@ -962,17 +992,75 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   };
 
   // ── 車輛 ──
-  const setVehicleList = (list: VehicleEntry[]) => onChange(withVehicles(value, list));
+  const clearVehicleErrors = () => {
+    setVehicleConfirmErrs([]);
+    setErrors((prev) =>
+      prev.length ? prev.filter((er) => !er.startsWith('派車：') && !/^第 \d+ 台車：/.test(er)) : prev
+    );
+  };
+  const setVehicleList = (list: VehicleEntry[]) => {
+    if (vehicleConfirmErrs.length) setVehicleConfirmErrs([]);
+    onChange(withVehicles(value, list));
+  };
   const updateVehicle = (idx: number, p: Partial<VehicleEntry>) => {
     setVehicleList(vehicles.map((v, i) => (i === idx ? { ...v, ...p } : v)));
+  };
+  const validateVehiclesForConfirm = (list: VehicleEntry[]): string[] => {
+    const errs: string[] = [];
+    if (list.length === 0) {
+      errs.push('請先新增並填寫車輛資料');
+      return errs;
+    }
+    list.forEach((v, i) => {
+      const prefix = list.length > 1 ? `第 ${i + 1} 台車：` : '';
+      const missing: string[] = [];
+      if (!v.plate.trim()) missing.push('車號');
+      if (!v.custodianUnit.trim()) missing.push('管理單位');
+      if (!(v.assemblyPoint || '').trim()) missing.push('🚩集合點');
+      if (!(v.destination || '').trim()) missing.push('➡️ 前往地點');
+      if (missing.length > 0) {
+        errs.push(`${prefix}請補填${missing.join('、')}`);
+      }
+      if (hasDupCrew(v)) {
+        errs.push(`${prefix}車長與駕駛不能是同一人`);
+      }
+    });
+    return errs;
+  };
+  const handleToggleNeedVehicle = (need: boolean) => {
+    clearVehicleErrors();
+    if (!need) {
+      patch({ needVehicle: false, vehicleStatus: 'none' });
+      setVehicleDetailsOpen(false);
+      return;
+    }
+    if (vehicleStatus === 'none') {
+      patch({ needVehicle: true, vehicleStatus: 'pending' });
+      setVehicleDetailsOpen(false);
+    }
+  };
+  const handleConfirmVehicleDetails = () => {
+    const errs = validateVehiclesForConfirm(vehicles);
+    if (errs.length > 0) {
+      setVehicleConfirmErrs(errs);
+      return;
+    }
+    clearVehicleErrors();
+    patch({ needVehicle: true, vehicleStatus: 'confirmed' });
+  };
+  const handleRevertVehiclePending = () => {
+    clearVehicleErrors();
+    patch({ needVehicle: true, vehicleStatus: 'pending' });
   };
   const dictVehicle = (plate: string) =>
     plate.trim() ? dict.vehicles.find((x) => x.plate.toUpperCase() === normalizePlate(plate)) : undefined;
   const pickPlate = (idx: number, plate: string) => {
     const cur = vehicles[idx];
     if (plate === MANUAL) {
-      setManualVeh((m) => [...m, cur.id]);
-      updateVehicle(idx, { plate: '', vehicleType: '', custodianUnit: '', operatingUnit: '' });
+      setManualVeh((m) => (m.includes(cur.id) ? m : [...m, cur.id]));
+      if (cur.plate.trim()) {
+        updateVehicle(idx, { plate: '', vehicleType: '', custodianUnit: '', operatingUnit: '' });
+      }
       return;
     }
     setManualVeh((m) => m.filter((x) => x !== cur.id));
@@ -1114,16 +1202,21 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       effectiveCarryItems = [...filteredCarry, formatCarry(pendingCarryName, pendingCarryQty)];
     }
 
-    if (value.needVehicle) {
-      if (vehicles.length === 0) errs.push('派車：請選擇車號');
+    if (vehicleStatus === 'pending') {
+      let hasVehErr = false;
       vehicles.forEach((v, i) => {
-        const n = `第 ${i + 1} 台車`;
-        if (!v.plate.trim()) errs.push(`${n}：請選擇車號`);
-        if (!v.custodianUnit.trim()) errs.push(`${n}：請填管理單位`);
-        if (!(v.assemblyPoint || '').trim()) errs.push(`${n}：請填 🚩集合點`);
-        if (!(v.destination || '').trim()) errs.push(`${n}：請填 ➡️ 前往地點`);
-        if (hasDupCrew(v)) errs.push(`${n}：車長與駕駛不能是同一人`);
+        if (hasDupCrew(v)) {
+          errs.push(`第 ${i + 1} 台車：車長與駕駛不能是同一人`);
+          hasVehErr = true;
+        }
       });
+      if (hasVehErr) setVehicleDetailsOpen(true);
+    } else if (vehicleStatus === 'confirmed') {
+      const vehErrs = validateVehiclesForConfirm(vehicles);
+      if (vehErrs.length > 0) {
+        vehErrs.forEach((msg) => errs.push(msg.startsWith('第 ') ? msg : `派車：${msg}`));
+        setVehicleDetailsOpen(true);
+      }
     }
     setErrors(errs);
     if (errs.length) {
@@ -1142,6 +1235,8 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
     const f = finalizeItem({
       ...value,
+      needVehicle: vehicleStatus !== 'none',
+      vehicleStatus,
       locations: effectiveLocations,
       attendees: effectiveAttendees,
       carryItems: effectiveCarryItems,
@@ -1189,6 +1284,15 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       }}
       className="space-y-3"
     >
+      {/* 行程日期（新增行程／會議時顯示於表單最上方，點選打開月曆、改日期不清掉已填內容） */}
+      {allowDatePick && !templateOnly && (
+        <DatePickerField
+          value={value.date}
+          defaultDate={defaultDate}
+          helperText={dateHelperText}
+          onChange={(nextDate) => onChange({ ...value, date: nextDate })}
+        />
+      )}
 
       {/* 類型＋名稱 */}
       <section className="space-y-3 rounded-2xl border-2 border-slate-900 bg-white p-4 shadow-card">
@@ -1733,37 +1837,33 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
         />
       </FieldCard>
 
-      {/* 7 是否需要派車 */}
-      <FieldCard num={7} label="是否需要派車">
+      {/* 7 派車 */}
+      <FieldCard num={7} label="派車">
         <fieldset>
           <legend className="visually-hidden">是否需要派車</legend>
           <div className="grid grid-cols-2 gap-2">
             {[
-              { v: false, label: '不需要' },
-              { v: true, label: '🚗 需要派車' },
+              { need: false, label: '不需用車' },
+              { need: true, label: '需用車' },
             ].map((opt) => {
-              const active = Boolean(value.needVehicle) === opt.v;
+              const active = (vehicleStatus !== 'none') === opt.need;
+              const activeCls = opt.need
+                ? 'border-emerald-700 bg-emerald-600 text-white shadow-sm'
+                : 'border-slate-900 bg-slate-900 text-white shadow-sm';
               return (
                 <label
-                  key={String(opt.v)}
-                  className={`flex min-h-[52px] cursor-pointer items-center justify-center rounded-xl border-2 text-base font-extrabold ${
-                    active
-                      ? 'border-emerald-700 bg-emerald-600 text-white'
-                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  key={String(opt.need)}
+                  className={`flex min-h-[52px] cursor-pointer items-center justify-center rounded-xl border-2 px-3 py-2 text-center text-base font-extrabold transition focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-emerald-600 ${
+                    active ? activeCls : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
                   <input
                     type="radio"
-                    name={`${uid}-veh`}
+                    name={`${uid}-veh-need`}
+                    value={opt.need ? 'need' : 'none'}
                     checked={active}
-                    onChange={() => {
-                      if (opt.v && vehicles.length === 0) {
-                        onChange({ ...withVehicles(value, [blankVehicle()]), needVehicle: true });
-                      } else {
-                        patch({ needVehicle: opt.v });
-                      }
-                    }}
-                    className="visually-hidden"
+                    onChange={() => handleToggleNeedVehicle(opt.need)}
+                    className="sr-only"
                   />
                   {opt.label}
                 </label>
@@ -1772,282 +1872,353 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           </div>
         </fieldset>
 
-        {removedVehicles.length > 0 && (
-          <div
-            role="region"
-            aria-label="回復剛移除的車輛"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-amber-400 bg-amber-50 p-2.5 text-amber-950"
-          >
-            <span className="text-xs font-extrabold sm:text-sm">
-              ↩ 已移除車輛「{removedVehicles[0].vehicle.plate.trim() || '未選車號'}」
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  const [latest, ...rest] = removedVehicles;
-                  setRemovedVehicles(rest);
-                  const nextList = [...vehicles];
-                  const insertAt = Math.min(Math.max(0, latest.index), nextList.length);
-                  nextList.splice(insertAt, 0, latest.vehicle);
-                  onChange({ ...withVehicles(value, nextList), needVehicle: true });
-                }}
-                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg bg-slate-900 px-3 text-xs font-extrabold text-white hover:bg-slate-800"
-              >
-                <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
-                回復移除
-              </button>
-              <button
-                type="button"
-                onClick={() => setRemovedVehicles((prev) => prev.slice(1))}
-                aria-label="關閉車輛回復提示"
-                className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
+        {vehicleStatus === 'pending' && (
+          <p className="text-xs text-slate-600">資料未定可先儲存</p>
         )}
 
-        {value.needVehicle && (
+        {vehicleStatus !== 'none' && (
           <div className="space-y-2.5">
-            {dict.vehicles.length === 0 && (
-              <p className="text-xs text-slate-500">
-                想用下拉選車號？到「常用儲存 → 🚗 車輛」貼上「單位/車號/車型」，之後選車號就會自動帶入車型和管理單位。
-              </p>
-            )}
-            {vehicles.map((v, idx) => {
-              const dup = hasDupCrew(v);
-              const hit = dictVehicle(v.plate);
-              const manual = dict.vehicles.length === 0 || manualVeh.includes(v.id) || Boolean(v.plate.trim() && !hit);
-              const otherPlates = vehicles.filter((_, i) => i !== idx).map((x) => x.plate.toUpperCase());
-              const needUnitInput = manual || !v.custodianUnit.trim();
-              const needTypeInput = manual || !(v.vehicleType || '').trim();
-              const plateNorm = normalizePlate(v.plate);
-              const incompleteDict = Boolean(hit && (!hit.custodianUnit?.trim() || !hit.vehicleType?.trim()));
-              const askSaveVeh = (manual || incompleteDict) && plateNorm !== '' && (!hit || incompleteDict) && !vehSkip.includes(plateNorm);
-              const canSaveVeh = Boolean(plateNorm && v.custodianUnit.trim() && (v.vehicleType || '').trim());
-              return (
-                <div key={v.id} className="space-y-2.5 rounded-xl border border-slate-300 bg-slate-50 p-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-extrabold text-slate-800">第 {idx + 1} 台車</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRemovedVehicles((prev) => [{ index: idx, vehicle: { ...v } }, ...prev]);
-                        setVehicleList(vehicles.filter((_, i) => i !== idx));
-                      }}
-                      className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 text-sm font-bold text-red-700 hover:bg-red-50"
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                      移除
-                    </button>
-                  </div>
-
-                  {/* 車號：下拉；車型、管理單位自動帶入 */}
-                  {dict.vehicles.length > 0 && (
-                    <div>
-                      <label htmlFor={`${v.id}-plate`} className={subLabelCls}>
-                        車號 <span className="text-red-600">*</span>
-                      </label>
-                      <select
-                        id={`${v.id}-plate`}
-                        value={manual ? MANUAL : hit?.plate || ''}
-                        onChange={(e) => pickPlate(idx, e.target.value)}
-                        className={`${inputCls} font-mono`}
-                      >
-                        <option value="">（選車號）</option>
-                        {dict.vehicles
-                          .filter((d) => !otherPlates.includes(d.plate.toUpperCase()))
-                          .map((d) => (
-                            <option key={d.plate} value={d.plate}>
-                              {d.plate}｜{d.vehicleType || d.purpose || '缺車型'}｜{d.custodianUnit || '缺單位'}
-                            </option>
-                          ))}
-                        <option value={MANUAL}>＋ 新車（不在常用）…</option>
-                      </select>
-                    </div>
-                  )}
-                  {!manual && hit && (
-                    <p className="rounded-lg bg-white px-3 py-2 text-sm text-slate-800 ring-1 ring-slate-200">
-                      {v.icon} 車型：<strong>{v.vehicleType || '（請補填）'}</strong>　🏢 管理單位：
-                      <strong>{v.custodianUnit || '（請補填）'}</strong>
-                    </p>
-                  )}
-                  {(manual || needUnitInput || needTypeInput) && (
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      {manual && (
-                        <div>
-                          <label htmlFor={dict.vehicles.length === 0 ? `${v.id}-plate` : `${v.id}-plate-new`} className={subLabelCls}>
-                            車號 <span className="text-red-600">*</span>
-                          </label>
-                          <input
-                            id={dict.vehicles.length === 0 ? `${v.id}-plate` : `${v.id}-plate-new`}
-                            type="text"
-                            value={v.plate}
-                            onChange={(e) => updateVehicle(idx, { plate: e.target.value.toUpperCase() })}
-                            autoCapitalize="characters"
-                            autoCorrect="off"
-                            spellCheck={false}
-                            autoComplete="off"
-                            placeholder="例：AB-1234"
-                            className={`${inputCls} font-mono`}
-                          />
-                        </div>
-                      )}
-                      {needTypeInput && (
-                        <div>
-                          <label htmlFor={`${v.id}-type`} className={subLabelCls}>
-                            車型
-                          </label>
-                          <input
-                            id={`${v.id}-type`}
-                            type="text"
-                            value={v.vehicleType || ''}
-                            onChange={(e) => updateVehicle(idx, { vehicleType: e.target.value, icon: vehicleIconFor(e.target.value) })}
-                            autoComplete="off"
-                            placeholder="例：小客車"
-                            className={inputCls}
-                          />
-                        </div>
-                      )}
-                      {needUnitInput && (
-                        <div>
-                          <label htmlFor={`${v.id}-unit`} className={subLabelCls}>
-                            管理單位 <span className="text-red-600">*</span>
-                          </label>
-                          <input
-                            id={`${v.id}-unit`}
-                            type="text"
-                            value={v.custodianUnit}
-                            onChange={(e) => updateVehicle(idx, { custodianUnit: e.target.value, operatingUnit: e.target.value })}
-                            autoComplete="off"
-                            placeholder="例：甲單位"
-                            className={inputCls}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  {askSaveVeh && (
-                    <SavePrompt
-                      text={
-                        incompleteDict
-                          ? `車號「${plateNorm}」在常用儲存缺車型或單位，要補存起來嗎？`
-                          : `車號「${plateNorm}」還沒在常用儲存，要存到常用車輛嗎？`
-                      }
-                      note={canSaveVeh ? undefined : '要存到常用，單位、車號、車型三樣都要填。'}
-                      saveDisabled={!canSaveVeh}
-                      saveLabel="💾 存到常用車輛"
-                      onSave={() => {
-                        importVehicles([{ unit: v.custodianUnit.trim(), plate: plateNorm, vehicleType: (v.vehicleType || '').trim() }]);
-                        setManualVeh((m) => m.filter((x) => x !== v.id));
-                        updateVehicle(idx, { plate: plateNorm });
-                        showFlash(`已存到常用車輛：${plateNorm}`);
-                      }}
-                      onSkip={() => setVehSkip((s) => [...s, plateNorm])}
-                    />
-                  )}
-
-                  {/* 車長／駕駛（選填）：詢問是否用常用名單 */}
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor={`${v.id}-cmd`} className={subLabelCls}>
-                        車長（選填）
-                      </label>
-                      <QuickField
-                        id={`${v.id}-cmd`}
-                        value={v.commander}
-                        onChange={(n) => updateVehicle(idx, { commander: n })}
-                        chips={crewChips}
-                        isKnown={isKnownPerson}
-                        onSave={(n) => savePerson(n, 'crew')}
-                        saveWhat="人員"
-                        ask
-                        askQuestion="要用常用名單選車長嗎？"
-                        placeholder="輸入車長或開啟快選"
-                        exclude={[v.driver]}
-                        invalid={dup}
-                        describedBy={dup ? `${v.id}-dup` : undefined}
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor={`${v.id}-drv`} className={subLabelCls}>
-                        駕駛（選填）
-                      </label>
-                      <QuickField
-                        id={`${v.id}-drv`}
-                        value={v.driver}
-                        onChange={(n) => updateVehicle(idx, { driver: n })}
-                        chips={crewChips}
-                        isKnown={isKnownPerson}
-                        onSave={(n) => savePerson(n, 'crew')}
-                        saveWhat="人員"
-                        ask
-                        askQuestion="要用常用名單選駕駛嗎？"
-                        placeholder="輸入駕駛或開啟快選"
-                        exclude={[v.commander]}
-                        invalid={dup}
-                        describedBy={dup ? `${v.id}-dup` : undefined}
-                      />
-                    </div>
-                  </div>
-                  {dup && (
-                    <p id={`${v.id}-dup`} role="alert" className="text-sm font-bold text-red-700">
-                      ⚠️ 車長與駕駛不能是同一人
-                    </p>
-                  )}
-
-                  {/* 🚩集合點／➡️ 前往地點（必填）：詢問是否用常用地點 */}
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor={`${v.id}-asm`} className={subLabelCls}>
-                        🚩集合點 <span className="text-red-600">*</span>
-                      </label>
-                      <QuickField
-                        id={`${v.id}-asm`}
-                        value={v.assemblyPoint || ''}
-                        onChange={(l) => updateVehicle(idx, { assemblyPoint: l })}
-                        chips={locChips}
-                        isKnown={isKnownLoc}
-                        onSave={savePlace}
-                        saveWhat="地點"
-                        ask
-                        askQuestion="要用常用地點選集合點嗎？"
-                        exclude={[v.destination || '']}
-                        placeholder="例：甲營區－大門口"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor={`${v.id}-dest`} className={subLabelCls}>
-                        ➡️ 前往地點 <span className="text-red-600">*</span>
-                      </label>
-                      <QuickField
-                        id={`${v.id}-dest`}
-                        value={v.destination || ''}
-                        onChange={(l) => updateVehicle(idx, { destination: l })}
-                        chips={locChips}
-                        isKnown={isKnownLoc}
-                        onSave={savePlace}
-                        saveWhat="地點"
-                        ask
-                        askQuestion="要用常用地點選前往地點嗎？"
-                        exclude={[v.assemblyPoint || '']}
-                        placeholder="例：某某賣場"
-                      />
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
             <button
               type="button"
-              onClick={addVehicleRow}
-              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border-2 border-dashed border-slate-400 px-4 text-sm font-bold text-slate-700 hover:bg-slate-50"
+              aria-expanded={vehicleDetailsOpen}
+              aria-controls={`${uid}-vehicle-details`}
+              onClick={() => {
+                const nextOpen = !vehicleDetailsOpen;
+                if (nextOpen && vehicles.length === 0) {
+                  onChange({ ...withVehicles(value, [blankVehicle()]), needVehicle: true, vehicleStatus });
+                }
+                setVehicleDetailsOpen(nextOpen);
+              }}
+              className="flex min-h-[48px] w-full items-center justify-between gap-2 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-left text-sm font-extrabold text-slate-900 transition hover:bg-slate-100"
             >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              再加一台車
+              <span>車輛明細</span>
+              <span className="inline-flex shrink-0 items-center gap-2">
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-extrabold ${
+                    vehicleStatus === 'confirmed'
+                      ? 'bg-emerald-100 text-emerald-900 ring-1 ring-emerald-400'
+                      : 'bg-amber-100 text-amber-950 ring-1 ring-amber-400'
+                  }`}
+                >
+                  {vehicleStatus === 'confirmed' ? '已確認' : '暫定'}
+                </span>
+                {vehicleDetailsOpen ? (
+                  <ChevronUp className="h-4 w-4 text-slate-600" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-slate-600" aria-hidden="true" />
+                )}
+              </span>
             </button>
+
+            {vehicleDetailsOpen && (
+              <div id={`${uid}-vehicle-details`} className="space-y-2.5">
+                {removedVehicles.length > 0 && (
+                  <div
+                    role="region"
+                    aria-label="回復剛移除的車輛"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-amber-400 bg-amber-50 p-2.5 text-amber-950"
+                  >
+                    <span className="text-xs font-extrabold sm:text-sm">
+                      ↩ 已移除車輛「{removedVehicles[0].vehicle.plate.trim() || '未選車號'}」
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const [latest, ...rest] = removedVehicles;
+                          setRemovedVehicles(rest);
+                          const nextList = [...vehicles];
+                          const insertAt = Math.min(Math.max(0, latest.index), nextList.length);
+                          nextList.splice(insertAt, 0, latest.vehicle);
+                          onChange({ ...withVehicles(value, nextList), needVehicle: true, vehicleStatus });
+                        }}
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-lg bg-slate-900 px-3 text-xs font-extrabold text-white hover:bg-slate-800"
+                      >
+                        <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        回復移除
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRemovedVehicles((prev) => prev.slice(1))}
+                        aria-label="關閉車輛回復提示"
+                        className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {dict.vehicles.length === 0 && (
+                  <p className="text-xs text-slate-500">
+                    想用下拉選車號？到「常用儲存 → 🚗 車輛」貼上「單位/車號/車型」，之後選車號就會自動帶入車型和管理單位。
+                  </p>
+                )}
+                {vehicles.map((v, idx) => {
+                  const dup = hasDupCrew(v);
+                  const isConfirmedMode = vehicleStatus === 'confirmed';
+                  const hit = dictVehicle(v.plate);
+                  const manual = dict.vehicles.length === 0 || manualVeh.includes(v.id) || Boolean(v.plate.trim() && !hit);
+                  const otherPlates = vehicles.filter((_, i) => i !== idx).map((x) => x.plate.toUpperCase());
+                  const needUnitInput = manual || !v.custodianUnit.trim();
+                  const needTypeInput = manual || !(v.vehicleType || '').trim();
+                  const plateNorm = normalizePlate(v.plate);
+                  const incompleteDict = Boolean(hit && (!hit.custodianUnit?.trim() || !hit.vehicleType?.trim()));
+                  const askSaveVeh = (manual || incompleteDict) && plateNorm !== '' && (!hit || incompleteDict) && !vehSkip.includes(plateNorm);
+                  const canSaveVeh = Boolean(plateNorm && v.custodianUnit.trim() && (v.vehicleType || '').trim());
+                  return (
+                    <div key={v.id} className="space-y-2.5 rounded-xl border border-slate-300 bg-slate-50 p-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-extrabold text-slate-800">第 {idx + 1} 台車</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRemovedVehicles((prev) => [{ index: idx, vehicle: { ...v } }, ...prev]);
+                            setVehicleList(vehicles.filter((_, i) => i !== idx));
+                          }}
+                          className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 text-sm font-bold text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          移除
+                        </button>
+                      </div>
+
+                      {/* 車號：下拉；車型、管理單位自動帶入 */}
+                      {dict.vehicles.length > 0 && (
+                        <div>
+                          <label htmlFor={`${v.id}-plate`} className={subLabelCls}>
+                            車號 {isConfirmedMode ? <span className="text-red-600">*</span> : '（選填）'}
+                          </label>
+                          <select
+                            id={`${v.id}-plate`}
+                            value={manual ? MANUAL : hit?.plate || ''}
+                            onChange={(e) => pickPlate(idx, e.target.value)}
+                            className={`${inputCls} font-mono`}
+                          >
+                            <option value="">（選車號）</option>
+                            {dict.vehicles
+                              .filter((d) => !otherPlates.includes(d.plate.toUpperCase()))
+                              .map((d) => (
+                                <option key={d.plate} value={d.plate}>
+                                  {d.plate}｜{d.vehicleType || d.purpose || '缺車型'}｜{d.custodianUnit || '缺單位'}
+                                </option>
+                              ))}
+                            <option value={MANUAL}>＋ 新車（不在常用）…</option>
+                          </select>
+                        </div>
+                      )}
+                      {!manual && hit && (
+                        <p className="rounded-lg bg-white px-3 py-2 text-sm text-slate-800 ring-1 ring-slate-200">
+                          {v.icon} 車型：<strong>{v.vehicleType || '（請補填）'}</strong>　🏢 管理單位：
+                          <strong>{v.custodianUnit || '（請補填）'}</strong>
+                        </p>
+                      )}
+                      {(manual || needUnitInput || needTypeInput) && (
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          {manual && (
+                            <div>
+                              <label htmlFor={dict.vehicles.length === 0 ? `${v.id}-plate` : `${v.id}-plate-new`} className={subLabelCls}>
+                                車號 {isConfirmedMode ? <span className="text-red-600">*</span> : '（選填）'}
+                              </label>
+                              <input
+                                id={dict.vehicles.length === 0 ? `${v.id}-plate` : `${v.id}-plate-new`}
+                                type="text"
+                                value={v.plate}
+                                onChange={(e) => updateVehicle(idx, { plate: e.target.value.toUpperCase() })}
+                                autoCapitalize="characters"
+                                autoCorrect="off"
+                                spellCheck={false}
+                                autoComplete="off"
+                                placeholder="例：AB-1234"
+                                className={`${inputCls} font-mono`}
+                              />
+                            </div>
+                          )}
+                          {needTypeInput && (
+                            <div>
+                              <label htmlFor={`${v.id}-type`} className={subLabelCls}>
+                                車型（選填）
+                              </label>
+                              <input
+                                id={`${v.id}-type`}
+                                type="text"
+                                value={v.vehicleType || ''}
+                                onChange={(e) => updateVehicle(idx, { vehicleType: e.target.value, icon: vehicleIconFor(e.target.value) })}
+                                autoComplete="off"
+                                placeholder="例：小客車"
+                                className={inputCls}
+                              />
+                            </div>
+                          )}
+                          {needUnitInput && (
+                            <div>
+                              <label htmlFor={`${v.id}-unit`} className={subLabelCls}>
+                                管理單位 {isConfirmedMode ? <span className="text-red-600">*</span> : '（選填）'}
+                              </label>
+                              <input
+                                id={`${v.id}-unit`}
+                                type="text"
+                                value={v.custodianUnit}
+                                onChange={(e) => updateVehicle(idx, { custodianUnit: e.target.value, operatingUnit: e.target.value })}
+                                autoComplete="off"
+                                placeholder="例：甲單位"
+                                className={inputCls}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {askSaveVeh && (
+                        <SavePrompt
+                          text={
+                            incompleteDict
+                              ? `車號「${plateNorm}」在常用儲存缺車型或單位，要補存起來嗎？`
+                              : `車號「${plateNorm}」還沒在常用儲存，要存到常用車輛嗎？`
+                          }
+                          note={canSaveVeh ? undefined : '要存到常用，單位、車號、車型三樣都要填。'}
+                          saveDisabled={!canSaveVeh}
+                          saveLabel="💾 存到常用車輛"
+                          onSave={() => {
+                            importVehicles([{ unit: v.custodianUnit.trim(), plate: plateNorm, vehicleType: (v.vehicleType || '').trim() }]);
+                            setManualVeh((m) => m.filter((x) => x !== v.id));
+                            updateVehicle(idx, { plate: plateNorm });
+                            showFlash(`已存到常用車輛：${plateNorm}`);
+                          }}
+                          onSkip={() => setVehSkip((s) => [...s, plateNorm])}
+                        />
+                      )}
+
+                      {/* 車長／駕駛（選填）：詢問是否用常用名單 */}
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div>
+                          <label htmlFor={`${v.id}-cmd`} className={subLabelCls}>
+                            車長（選填）
+                          </label>
+                          <QuickField
+                            id={`${v.id}-cmd`}
+                            value={v.commander}
+                            onChange={(n) => updateVehicle(idx, { commander: n })}
+                            chips={crewChips}
+                            isKnown={isKnownPerson}
+                            onSave={(n) => savePerson(n, 'crew')}
+                            saveWhat="人員"
+                            ask
+                            askQuestion="要用常用名單選車長嗎？"
+                            placeholder="輸入車長或開啟快選"
+                            exclude={[v.driver]}
+                            invalid={dup}
+                            describedBy={dup ? `${v.id}-dup` : undefined}
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor={`${v.id}-drv`} className={subLabelCls}>
+                            駕駛（選填）
+                          </label>
+                          <QuickField
+                            id={`${v.id}-drv`}
+                            value={v.driver}
+                            onChange={(n) => updateVehicle(idx, { driver: n })}
+                            chips={crewChips}
+                            isKnown={isKnownPerson}
+                            onSave={(n) => savePerson(n, 'crew')}
+                            saveWhat="人員"
+                            ask
+                            askQuestion="要用常用名單選駕駛嗎？"
+                            placeholder="輸入駕駛或開啟快選"
+                            exclude={[v.commander]}
+                            invalid={dup}
+                            describedBy={dup ? `${v.id}-dup` : undefined}
+                          />
+                        </div>
+                      </div>
+                      {dup && (
+                        <p id={`${v.id}-dup`} role="alert" className="text-sm font-bold text-red-700">
+                          ⚠️ 車長與駕駛不能是同一人
+                        </p>
+                      )}
+
+                      {/* 🚩集合點／➡️ 前往地點：已確認時必填，暫定時選填 */}
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div>
+                          <label htmlFor={`${v.id}-asm`} className={subLabelCls}>
+                            🚩集合點 {isConfirmedMode ? <span className="text-red-600">*</span> : '（選填）'}
+                          </label>
+                          <QuickField
+                            id={`${v.id}-asm`}
+                            value={v.assemblyPoint || ''}
+                            onChange={(l) => updateVehicle(idx, { assemblyPoint: l })}
+                            chips={locChips}
+                            isKnown={isKnownLoc}
+                            onSave={savePlace}
+                            saveWhat="地點"
+                            ask
+                            askQuestion="要用常用地點選集合點嗎？"
+                            exclude={[v.destination || '']}
+                            placeholder="例：甲營區－大門口"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor={`${v.id}-dest`} className={subLabelCls}>
+                            ➡️ 前往地點 {isConfirmedMode ? <span className="text-red-600">*</span> : '（選填）'}
+                          </label>
+                          <QuickField
+                            id={`${v.id}-dest`}
+                            value={v.destination || ''}
+                            onChange={(l) => updateVehicle(idx, { destination: l })}
+                            chips={locChips}
+                            isKnown={isKnownLoc}
+                            onSave={savePlace}
+                            saveWhat="地點"
+                            ask
+                            askQuestion="要用常用地點選前往地點嗎？"
+                            exclude={[v.assemblyPoint || '']}
+                            placeholder="例：某某賣場"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+                {vehicleConfirmErrs.length > 0 && (
+                  <ul
+                    role="alert"
+                    className="space-y-1 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs font-bold text-red-800"
+                  >
+                    {vehicleConfirmErrs.map((er) => (
+                      <li key={er}>⚠️ {er}</li>
+                    ))}
+                  </ul>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2.5">
+                  <button
+                    type="button"
+                    onClick={addVehicleRow}
+                    className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border-2 border-dashed border-slate-400 px-3.5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    {vehicles.length === 0 ? '新增車輛資料' : '再加一台車'}
+                  </button>
+                  {vehicleStatus === 'confirmed' ? (
+                    <button
+                      type="button"
+                      onClick={handleRevertVehiclePending}
+                      className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-amber-400 bg-amber-50 px-3.5 text-sm font-extrabold text-amber-950 hover:bg-amber-100"
+                    >
+                      改回暫定
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleConfirmVehicleDetails}
+                      className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700 sm:flex-none"
+                    >
+                      <Check className="h-4 w-4" aria-hidden="true" />
+                      確認車輛資料
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </FieldCard>
@@ -2168,6 +2339,10 @@ export const UnifiedEditorModal: React.FC<{
   onSave: (finalItem: ScheduleItem) => Promise<void> | void;
   /** 編輯既有會議／行程時提供「移到其他日期」（只換日期，保留原起訖時間及其他內容） */
   onMoveToDate?: (targetDate: string) => Promise<void>;
+  /** 新增行程／會議時於表單最上方顯示「行程日期」月曆選擇欄位 */
+  allowDatePick?: boolean;
+  /** 目前日表所選日期（預設帶入） */
+  defaultDate?: string;
   templateOnly?: boolean;
 }> = ({
   open,
@@ -2178,10 +2353,17 @@ export const UnifiedEditorModal: React.FC<{
   onClose,
   onSave,
   onMoveToDate,
+  allowDatePick = false,
+  defaultDate,
   templateOnly = false,
 }) => {
   const moveId = useId();
   const [draft, setDraft] = useState<ScheduleItem | null>(null);
+  const [pickedDayState, setPickedDayState] = useState<{
+    date: string;
+    items: ScheduleItem[];
+    approvedByName?: string;
+  } | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const [moveStep, setMoveStep] = useState<'pick' | 'confirm'>('pick');
   const [moveTargetDate, setMoveTargetDate] = useState('');
@@ -2191,6 +2373,7 @@ export const UnifiedEditorModal: React.FC<{
 
   useEffect(() => {
     setDraft(initialItem ? normalizeForEdit(initialItem) : null);
+    setPickedDayState(null);
     setMoveOpen(false);
     setMoveStep('pick');
     setMoveError('');
@@ -2202,6 +2385,41 @@ export const UnifiedEditorModal: React.FC<{
       setMoveTargetDate('');
     }
   }, [initialItem, open]);
+
+  useEffect(() => {
+    if (!open || !allowDatePick || templateOnly || !draft?.date) return;
+    const targetDate = draft.date;
+    if (targetDate === initialItem?.date) return;
+    let active = true;
+    void Promise.all([fetchDailyScheduleItems(targetDate), fetchDailyScheduleDoc(targetDate)])
+      .then(([targetItems, targetDoc]) => {
+        if (!active) return;
+        setPickedDayState({
+          date: targetDate,
+          items: targetItems,
+          approvedByName: targetDoc.approval?.approvedByName,
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setPickedDayState({ date: targetDate, items: [] });
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, allowDatePick, templateOnly, draft?.date, initialItem?.date]);
+
+  const effectiveDayItems =
+    allowDatePick && draft?.date && draft.date !== initialItem?.date
+      ? pickedDayState?.date === draft.date
+        ? pickedDayState.items
+        : []
+      : dayItems;
+
+  const pickedApprovedByName =
+    allowDatePick && draft?.date && pickedDayState?.date === draft.date
+      ? pickedDayState.approvedByName
+      : undefined;
 
   const origUnified = useMemo(() => (initialItem ? toUnified(initialItem) : null), [initialItem]);
   const origCleanTitle = useMemo(() => {
@@ -2461,8 +2679,17 @@ export const UnifiedEditorModal: React.FC<{
             key={`${draft.id}-${initialItem?.updatedAt ?? 0}`}
             value={draft}
             onChange={setDraft}
-            dayItems={dayItems}
+            dayItems={effectiveDayItems}
             submitLabel={submitLabel}
+            allowDatePick={allowDatePick && !templateOnly}
+            defaultDate={defaultDate || initialItem?.date}
+            dateHelperText={
+              pickedApprovedByName && draft.date ? (
+                <p className="rounded-xl bg-slate-900 px-3 py-2 text-xs font-extrabold text-amber-300">
+                  📌 {dayjs(draft.date).format('MM/DD（dd）')} 工管表已核定（最後審核人：{pickedApprovedByName}）：儲存後將直接上表並標示【NEW】。
+                </p>
+              ) : undefined
+            }
             onSubmit={async (f) => {
               await onSave(f);
               onClose();

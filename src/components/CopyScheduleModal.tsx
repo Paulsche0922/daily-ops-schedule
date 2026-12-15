@@ -471,13 +471,15 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
                           </p>
                         )}
 
-                        {(u.attendees.length > 0 || u.carryItems.length > 0 || (u.needVehicle && u.vehicles.length > 0)) && (
+                        {(u.attendees.length > 0 || u.carryItems.length > 0 || u.needVehicle) && (
                           <p className="mt-0.5 text-xs text-slate-500">
                             {[
                               u.attendees.length > 0 ? `👥${u.attendees.join('、')}` : '',
                               u.carryItems.length > 0 ? `🎒${u.carryItems.join('、')}` : '',
-                              u.needVehicle && u.vehicles.length > 0
-                                ? `🚗派車 ${u.vehicles.length} 台`
+                              u.needVehicle
+                                ? u.vehicleStatus === 'pending' || u.vehicles.length === 0
+                                  ? '🚗派車：需要（車輛資料暫定）'
+                                  : `🚗派車 ${u.vehicles.length} 台`
                                 : '',
                             ]
                               .filter(Boolean)

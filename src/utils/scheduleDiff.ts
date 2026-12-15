@@ -7,6 +7,7 @@ import type {
   PostApprovalTag,
   ScheduleDepartureNotice,
   ScheduleItem,
+  VehicleStatus,
 } from '../types/schedule';
 import { stripDuplicateLeadingTime } from './lineFormatter';
 import {
@@ -47,9 +48,18 @@ function formatConvenorSnap(s: Pick<ApprovedItemSnapshot, 'convenorUnit' | 'conv
   return s.convenorPhone ? `${base}(${s.convenorPhone})` : base;
 }
 
-function formatVehicleSnap(s: Pick<ApprovedItemSnapshot, 'needVehicle' | 'vehicles'>): string {
-  if (!s.needVehicle) return '不派車';
-  if (!s.vehicles.length) return '需要派車（車號待補）';
+function snapVehicleStatus(s: Pick<ApprovedItemSnapshot, 'needVehicle' | 'vehicleStatus' | 'vehicles'>): VehicleStatus {
+  if (s.vehicleStatus === 'none' || s.vehicleStatus === 'pending' || s.vehicleStatus === 'confirmed') {
+    return s.vehicleStatus;
+  }
+  if (!s.needVehicle) return 'none';
+  return s.vehicles.length > 0 ? 'confirmed' : 'pending';
+}
+
+function formatVehicleSnap(s: Pick<ApprovedItemSnapshot, 'needVehicle' | 'vehicleStatus' | 'vehicles'>): string {
+  const status = snapVehicleStatus(s);
+  if (status === 'none') return '不派車';
+  if (status === 'pending' || !s.vehicles.length) return '需要（車輛資料暫定）';
   return s.vehicles
     .map((v) => `${v.plate || '待補'}${v.vehicleType ? `(${v.vehicleType})` : ''}`)
     .join('、');
@@ -100,6 +110,7 @@ export function buildCanonicalSnapshot(item: ScheduleItem): ApprovedItemSnapshot
     attendees,
     carryItems,
     needVehicle: Boolean(u.needVehicle),
+    ...(u.vehicleStatus === 'pending' ? { vehicleStatus: 'pending' as const } : {}),
     vehicles,
     remark: remarkOf(item).trim(),
   };
@@ -167,7 +178,11 @@ export function diffSnapshots(a: ApprovedItemSnapshot, b: ApprovedItemSnapshot):
     changedFields.push('攜帶物品');
     details.push(`物品「${shortClip(a.carryItems.join('、'))}」→「${shortClip(b.carryItems.join('、'))}」`);
   }
-  if (a.needVehicle !== b.needVehicle || JSON.stringify(a.vehicles) !== JSON.stringify(b.vehicles)) {
+  if (
+    a.needVehicle !== b.needVehicle ||
+    snapVehicleStatus(a) !== snapVehicleStatus(b) ||
+    JSON.stringify(a.vehicles) !== JSON.stringify(b.vehicles)
+  ) {
     changedFields.push('派車');
     details.push(`${formatVehicleSnap(a)}→${formatVehicleSnap(b)}`);
   }
@@ -243,6 +258,7 @@ export function reconstructCancelledItemFromSnapshot(
     attendees: [...snap.attendees],
     carryItems: [...snap.carryItems],
     needVehicle: snap.needVehicle,
+    vehicleStatus: snapVehicleStatus(snap),
     remark: snap.remark,
     cancelledAfterApproval: {
       at: cancelledAt,

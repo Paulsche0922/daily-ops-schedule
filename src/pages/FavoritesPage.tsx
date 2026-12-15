@@ -83,7 +83,7 @@ import {
 } from '../utils/dictPaste';
 import { takeFavTargetDate, type FavReturn } from '../utils/favBridge';
 import { parseSavedItemsPaste } from '../utils/savedItemPaste';
-import { createBlankUnifiedItem, KIND_META, nextSortOrder } from '../utils/unified';
+import { createBlankUnifiedItem, KIND_META, nextSortOrder, vehicleStatusOf } from '../utils/unified';
 
 type Tab = 'people' | 'vehicles' | 'locations' | 'carry' | 'items';
 
@@ -390,6 +390,12 @@ const SAVED_ITEM_LINE_EXAMPLE = [
 
 function templateToEditableItem(tpl: SavedItemTemplate): ScheduleItem {
   const base = createBlankUnifiedItem('2000-01-01', tpl.item.kind ?? 'task');
+  const vehicleGroups = tpl.item.vehicleGroups || [];
+  const vehicleStatus = vehicleStatusOf({
+    needVehicle: tpl.item.needVehicle,
+    vehicleStatus: tpl.item.vehicleStatus,
+    vehicleGroups,
+  });
   return {
     ...base,
     ...tpl.item,
@@ -399,8 +405,9 @@ function templateToEditableItem(tpl: SavedItemTemplate): ScheduleItem {
     locations: tpl.item.locations || [],
     attendees: tpl.item.attendees || [],
     carryItems: tpl.item.carryItems || [],
-    vehicleGroups: tpl.item.vehicleGroups || [],
-    needVehicle: Boolean(tpl.item.needVehicle || (tpl.item.vehicleGroups && tpl.item.vehicleGroups.length > 0)),
+    vehicleGroups,
+    needVehicle: vehicleStatus !== 'none',
+    vehicleStatus,
     remark: tpl.item.remark || '',
   };
 }
@@ -1262,7 +1269,15 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
                             : '',
                           tpl.item.attendees?.length ? `與會：${tpl.item.attendees.join('、')}` : '',
                           tpl.item.carryItems?.length ? `物品：${tpl.item.carryItems.join('、')}` : '',
-                          tpl.item.needVehicle ? '🚗含派車' : '',
+                          tpl.item.needVehicle
+                            ? vehicleStatusOf({
+                                needVehicle: tpl.item.needVehicle,
+                                vehicleStatus: tpl.item.vehicleStatus,
+                                vehicleGroups: tpl.item.vehicleGroups || [],
+                              }) === 'pending'
+                              ? '🚗派車暫定'
+                              : '🚗含派車'
+                            : '',
                           tpl.item.remark ? `📝${tpl.item.remark}` : '',
                         ]
                           .filter(Boolean)
@@ -1420,7 +1435,15 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
                                 t.item.convenor?.rankName ? `承辦：${t.item.convenor.rankName}` : '',
                                 t.item.attendees?.length ? `與會：${t.item.attendees.join('、')}` : '',
                                 t.item.carryItems?.length ? `物品：${t.item.carryItems.join('、')}` : '',
-                                t.item.needVehicle ? '🚗需派車' : '',
+                                t.item.needVehicle
+                                  ? vehicleStatusOf({
+                                      needVehicle: t.item.needVehicle,
+                                      vehicleStatus: t.item.vehicleStatus,
+                                      vehicleGroups: t.item.vehicleGroups || [],
+                                    }) === 'pending'
+                                    ? '🚗派車暫定'
+                                    : '🚗需派車'
+                                  : '',
                                 t.item.remark ? `📝${t.item.remark}` : '',
                               ]
                                 .filter(Boolean)

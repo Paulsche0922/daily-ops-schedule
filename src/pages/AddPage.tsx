@@ -3,7 +3,7 @@ import dayjs from 'dayjs';
 import 'dayjs/locale/zh-tw';
 import { CalendarCheck2, Star } from 'lucide-react';
 import { UnifiedEditorForm } from '../components/UnifiedEditor';
-import { subscribeDailySchedule, upsertScheduleItem } from '../services/storageService';
+import { fetchDailyScheduleItems, subscribeDailySchedule, upsertScheduleItem } from '../services/storageService';
 import type { DailyScheduleDoc, ScheduleItem } from '../types/schedule';
 import { copyText } from '../utils/clipboard';
 import { formatSingleItemToLine } from '../utils/lineFormatter';
@@ -21,10 +21,10 @@ interface AddPageProps {
 
 export const AddPage: React.FC<AddPageProps> = ({ selectedDate, onChangeDate, onGoBoard, onOpenFavorites }) => {
   const todayStr = useMemo(() => dayjs().format('YYYY-MM-DD'), []);
-  const tomorrowStr = useMemo(() => dayjs().add(1, 'day').format('YYYY-MM-DD'), []);
+  const [initialBoardDate] = useState(() => selectedDate || todayStr);
   // 從「常用儲存」返回：恢復剛才填到一半的表單；否則預設對齊工管表目前正在看的日期（避免核定該日後切到新增卻存到別天）
   const [restored] = useState(() => takeDraft('add'));
-  const initialDate = restored?.item.date || selectedDate || todayStr;
+  const initialDate = restored?.item.date || initialBoardDate;
   const [date, setDateState] = useState(initialDate);
   const [draft, setDraft] = useState<ScheduleItem>(() => restored?.item || createBlankUnifiedItem(initialDate));
   const [dailyDoc, setDailyDoc] = useState<DailyScheduleDoc | null>(null);
@@ -36,15 +36,6 @@ export const AddPage: React.FC<AddPageProps> = ({ selectedDate, onChangeDate, on
     onChangeDate(nextDate);
   };
 
-  const dates = useMemo(() => {
-    const arr: string[] = [];
-    for (let i = 0; i <= 6; i += 1) arr.push(dayjs(todayStr).add(i, 'day').format('YYYY-MM-DD'));
-    if (date && !arr.includes(date)) {
-      arr.push(date);
-    }
-    return arr;
-  }, [todayStr, date]);
-
   useEffect(
     () =>
       subscribeDailySchedule(date, (d, list) => {
@@ -53,7 +44,6 @@ export const AddPage: React.FC<AddPageProps> = ({ selectedDate, onChangeDate, on
       }),
     [date]
   );
-  useEffect(() => setDraft((prev) => ({ ...prev, date })), [date]);
 
   const activeCount = sortByTime(
     dayItems.filter((it) => it.isEnabled !== false && it.reviewStatus !== 'rejected' && !it.cancelledAfterApproval)
@@ -81,51 +71,6 @@ export const AddPage: React.FC<AddPageProps> = ({ selectedDate, onChangeDate, on
             從常用行程多選上表
           </button>
         </div>
-        <fieldset>
-          <legend className="mb-1.5 text-sm font-extrabold text-slate-900">日期</legend>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {dates.map((d) => {
-              const sel = d === date;
-              return (
-                <label
-                  key={d}
-                  className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-xl border px-3 text-sm font-bold ${
-                    sel ? 'border-emerald-700 bg-emerald-600 text-white' : 'border-slate-300 bg-slate-50 text-slate-700'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="add-date"
-                    checked={sel}
-                    onChange={() => setDate(d)}
-                    className="visually-hidden"
-                  />
-                  {dayjs(d).format('MM/DD(dd)')}
-                  {d === todayStr && <span className="text-xs opacity-80">今日</span>}
-                  {d === tomorrowStr && <span className="text-xs opacity-80">明日</span>}
-                </label>
-              );
-            })}
-            <label htmlFor="add-date-other" className="visually-hidden">
-              其他日期
-            </label>
-            <input
-              id="add-date-other"
-              type="date"
-              value={date}
-              onChange={(e) => e.target.value && setDate(e.target.value)}
-              className="min-h-[44px] min-w-0 max-w-full rounded-xl border border-slate-400 bg-white px-2.5 font-mono text-base"
-            />
-          </div>
-          <p className="mt-1.5 text-xs text-slate-500">
-            {dayjs(date).format('MM/DD')} 目前已有 {activeCount} 項，撞期會在下方即時提醒。
-          </p>
-          {dailyDoc?.approval && (
-            <p className="mt-2 rounded-xl bg-slate-900 px-3 py-2 text-xs font-extrabold text-amber-300">
-              📌 {dayjs(date).format('MM/DD（dd）')} 工管表已核定（最後審核人：{dailyDoc.approval.approvedByName}）：免登入新增的行程儲存後會直接上表並標示【NEW】，該日工管表將自動切換為【RENEW】。
-            </p>
-          )}
-        </fieldset>
       </section>
 
       {done && (
@@ -160,17 +105,39 @@ export const AddPage: React.FC<AddPageProps> = ({ selectedDate, onChangeDate, on
 
       <UnifiedEditorForm
         value={draft}
-        onChange={setDraft}
+        onChange={(next) => {
+          setDraft(next);
+          if (next.date && next.date !== date) {
+            setDate(next.date);
+          }
+        }}
         dayItems={dayItems}
+        allowDatePick
+        defaultDate={initialBoardDate}
+        dateHelperText={
+          <>
+            <p className="text-xs text-slate-500">
+              {dayjs(date).format('MM/DD')} 目前已有 {activeCount} 項，撞期會在下方即時提醒。
+            </p>
+            {dailyDoc?.approval && (
+              <p className="rounded-xl bg-slate-900 px-3 py-2 text-xs font-extrabold text-amber-300">
+                📌 {dayjs(date).format('MM/DD（dd）')} 工管表已核定（最後審核人：{dailyDoc.approval.approvedByName}）：免登入新增的行程儲存後會直接上表並標示【NEW】，該日工管表將自動切換為【RENEW】。
+              </p>
+            )}
+          </>
+        }
         submitLabel="🚀 儲存上表並複製 LINE"
         onSubmit={async (f) => {
+          const targetDate = f.date || date;
           const now = Date.now();
-          const isPostApprovalNew = Boolean(dailyDoc?.approval);
+          const targetItems =
+            targetDate === date ? dayItems : await fetchDailyScheduleItems(targetDate);
+          const isPostApprovalNew = Boolean(dailyDoc?.approval && dailyDoc.date === targetDate);
           const payload: ScheduleItem = {
             ...f,
-            date,
+            date: targetDate,
             source: 'submit_page',
-            sortOrder: nextSortOrder(dayItems),
+            sortOrder: nextSortOrder(targetItems),
             createdAt: now,
             updatedAt: now,
           };
@@ -181,8 +148,8 @@ export const AddPage: React.FC<AddPageProps> = ({ selectedDate, onChangeDate, on
             postApprovalTag: isPostApprovalNew ? 'NEW' : undefined,
           });
           const copied = await copyText(text);
-          setDone({ title: payload.title, date, text, copied, isPostApprovalNew });
-          setDraft(createBlankUnifiedItem(date));
+          setDone({ title: payload.title, date: targetDate, text, copied, isPostApprovalNew });
+          setDraft(createBlankUnifiedItem(targetDate));
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
       />

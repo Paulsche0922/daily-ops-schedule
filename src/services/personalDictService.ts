@@ -301,6 +301,7 @@ function compactSavedItemForExport(t: SavedItemTemplate): Record<string, unknown
   if (it.attendees && it.attendees.length > 0) slimItem.attendees = it.attendees;
   if (it.carryItems && it.carryItems.length > 0) slimItem.carryItems = it.carryItems;
   if (it.needVehicle) slimItem.needVehicle = true;
+  if (it.vehicleStatus) slimItem.vehicleStatus = it.vehicleStatus;
   if (it.vehicleGroups && it.vehicleGroups.length > 0) {
     slimItem.vehicleGroups = it.vehicleGroups
       .map((g) => ({
@@ -559,7 +560,13 @@ function normalizeDictionaryPayload(raw: Partial<PersonalDictionary>): PersonalD
         ...(it.convenor?.rankName ? { convenor: it.convenor } : {}),
         attendees: Array.isArray(it.attendees) ? it.attendees : [],
         carryItems: Array.isArray(it.carryItems) ? it.carryItems : [],
-        needVehicle: Boolean(it.needVehicle || hydratedGroups.length > 0),
+        needVehicle:
+          it.vehicleStatus === 'none'
+            ? false
+            : Boolean(it.needVehicle || it.vehicleStatus === 'pending' || it.vehicleStatus === 'confirmed' || hydratedGroups.length > 0),
+        ...(it.vehicleStatus === 'none' || it.vehicleStatus === 'pending' || it.vehicleStatus === 'confirmed'
+          ? { vehicleStatus: it.vehicleStatus }
+          : {}),
         vehicleGroups: hydratedGroups,
         remark: it.remark || '',
       },

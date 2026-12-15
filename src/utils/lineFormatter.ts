@@ -215,10 +215,10 @@ export function formatSingleItemToLine(
   const carryText = listText(u.carryItems);
   if (carryText) lines.push(`🎒攜帶物品：${carryText}`);
 
-  // 🚗派車：只有需要派車才輸出；依車型統計台數
+  // 🚗派車：只有需要派車才輸出；未確認僅顯示一行暫定，確認後依車型統計台數與原本明細格式
   if (u.needVehicle) {
-    if (u.vehicles.length === 0) {
-      lines.push('🚗派車：需要（車號待補）');
+    if (u.vehicleStatus === 'pending' || u.vehicles.length === 0) {
+      lines.push('🚗派車：需要（車輛資料暫定）');
     } else {
       lines.push(`🚗派車：${formatVehicleSummary(u.vehicles)}`);
       for (const v of u.vehicles) {

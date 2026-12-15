@@ -49,6 +49,7 @@ import {
   approveDailySchedule,
   batchSaveDayItems,
   cancelOrDeleteScheduleItems,
+  fetchDailyScheduleItems,
   moveScheduleItemToDate,
   restoreCancelledScheduleItem,
   saveDailyScheduleDoc,
@@ -266,6 +267,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         u.convenorName,
         u.attendees.join(' '),
         u.carryItems.join(' '),
+        u.vehicleStatus === 'pending' ? '派車 暫定 車輛資料暫定' : '',
         ...u.vehicles.map((v) => `${v.plate} ${v.commander} ${v.driver}`),
       ]
         .join(' ')
@@ -602,7 +604,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   };
 
   const openNew = () => {
-    setEditorTitle(`➕ 新增 ${dayjs(selectedDate).format('MM/DD(dd)')} 行程／會議`);
+    setEditorTitle('➕ 新增行程／會議');
     setEditing(createBlankUnifiedItem(selectedDate));
   };
 
@@ -911,7 +913,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         title={sheet === 'search' ? '搜尋行程' : sheet === 'pick' ? '套用常用行程' : '新增'}>
         {sheet === 'search' && <ScheduleRange date={selectedDate} search onJump={jump}/>}
         {sheet === 'add' && <div className="ops-menu">
-          <button onClick={() => { setSheet(null); openNew(); }}>新增行程<small>{selectedDate}</small></button>
+          <button onClick={() => { setSheet(null); openNew(); }}>新增行程<small>預設 {selectedDate}（表單內可改日期）</small></button>
           <button onClick={openCopy}>從其他日期複製<small>複製到 {selectedDate}</small></button>
           <button onClick={() => setSheet('pick')}>套用常用行程<small>帶入表單後可修改</small></button>
           <button onClick={() => { setSheet(null); setTemplateOnly(true); setEditorTitle('新增常用行程'); setEditing(createBlankUnifiedItem(selectedDate)); }}>新增常用行程<small>只存為範本，不加入當日</small></button>
@@ -919,7 +921,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         {sheet === 'pick' && <div className="ops-menu">
           {templates.map(tpl => <button key={tpl.id} onClick={() => {
             setSheet(null);
-            setEditorTitle('新增行程 · ' + selectedDate);
+            setEditorTitle('➕ 新增行程／會議');
             setEditing(templateToScheduledItem(tpl, selectedDate, nextSortOrder(items), Date.now()));
           }}>{tpl.name}<small>{[tpl.item.startTime || '待定', tpl.item.endTime].filter(Boolean).join('－')}</small></button>)}
           {!templates.length && <p>尚無範本，請先新增常用行程。</p>}
@@ -1722,6 +1724,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         initialItem={editing}
         dayItems={items}
         title={editorTitle}
+        allowDatePick={!editingIsExisting && !templateOnly}
+        defaultDate={selectedDate}
         templateOnly={templateOnly}
         submitLabel={templateOnly ? "儲存範本" : "💾 儲存（直接上表）"}
         onClose={() => { setEditing(null); setTemplateOnly(false); }}
@@ -1752,9 +1756,17 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
           }
           const existing = items.find((it) => it.id === f.id);
           if (!existing) {
-            await upsertScheduleItem({ ...f, sortOrder: nextSortOrder(items) });
+            const targetDate = f.date || selectedDate;
+            const targetItems =
+              targetDate === selectedDate ? items : await fetchDailyScheduleItems(targetDate);
+            await upsertScheduleItem({ ...f, date: targetDate, sortOrder: nextSortOrder(targetItems) });
             setWeek(false);
-            flash(`✅ 已新增「${f.title}」，已自動依時間排入工管表`);
+            if (targetDate !== selectedDate) {
+              applyDateChange(targetDate);
+              flash(`✅ 已新增「${f.title}」至 ${dayjs(targetDate).format('YYYY/MM/DD（dd）')}`);
+            } else {
+              flash(`✅ 已新增「${f.title}」，已自動依時間排入工管表`);
+            }
             return;
           }
           const diff = diffScheduleItems(existing, f);

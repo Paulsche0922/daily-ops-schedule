@@ -104,6 +104,7 @@ export function cloneScheduleItemToDate(
     attendees: [...u.attendees],
     carryItems: [...u.carryItems],
     needVehicle: u.needVehicle,
+    vehicleStatus: u.vehicleStatus,
     manpower: deep.manpower || base.manpower,
     guardShifts,
     vehicleGroups,
