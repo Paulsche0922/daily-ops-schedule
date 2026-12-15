@@ -1,6 +1,40 @@
 import { createEmptyManpower } from '../data/defaultSeeds';
-import type { ItemKind, ScheduleItem, VehicleEntry } from '../types/schedule';
+import type { ItemKind, ScheduleItem, VehicleEntry, VehicleStatus } from '../types/schedule';
 import { minutesToTimeStr, parseTimeToMinutes } from './conflictEngine';
+
+export function hasAnyVehicleData(v: VehicleEntry): boolean {
+  return Boolean(
+    v.plate?.trim() ||
+      v.vehicleType?.trim() ||
+      v.purpose?.trim() ||
+      v.custodianUnit?.trim() ||
+      v.operatingUnit?.trim() ||
+      v.commander?.trim() ||
+      v.driver?.trim() ||
+      v.assemblyPoint?.trim() ||
+      v.destination?.trim() ||
+      v.note?.trim()
+  );
+}
+
+/** 推斷派車狀態：不需用車 / 需用車・暫定 / 需用車・已確認（向下相容未存 vehicleStatus 的舊資料） */
+export function vehicleStatusOf(
+  item: Pick<ScheduleItem, 'needVehicle' | 'vehicleStatus' | 'vehicleGroups'>
+): VehicleStatus {
+  if (
+    item.vehicleStatus === 'none' ||
+    item.vehicleStatus === 'pending' ||
+    item.vehicleStatus === 'confirmed'
+  ) {
+    return item.vehicleStatus;
+  }
+  const hasPlate = (item.vehicleGroups || []).some((g) =>
+    (g.vehicles || []).some((v) => Boolean(v.plate?.trim()))
+  );
+  if (item.needVehicle === false) return 'none';
+  if (item.needVehicle === true) return hasPlate ? 'confirmed' : 'pending';
+  return hasPlate ? 'confirmed' : 'none';
+}
 
 /**
  * v3 統一欄位格式：
@@ -22,6 +56,7 @@ export interface UnifiedView {
   attendees: string[];        // 與會人員
   carryItems: string[];       // 攜帶物品
   needVehicle: boolean;
+  vehicleStatus: VehicleStatus;
   vehicles: VehicleEntry[];
 }
 
@@ -263,7 +298,13 @@ export function toUnified(item: ScheduleItem): UnifiedView {
   const duration = sMin !== null && eMin !== null && eMin > sMin ? eMin - sMin : null;
 
   const host = item.host?.rankName?.trim() || '';
-  const vehicles = (item.vehicleGroups || []).flatMap((g) => g.vehicles || []).filter((v) => v.plate?.trim());
+  const vehicleStatus = vehicleStatusOf(item);
+  const needVehicle = vehicleStatus !== 'none';
+  const vehicles = needVehicle
+    ? (item.vehicleGroups || [])
+        .flatMap((g) => g.vehicles || [])
+        .filter((v) => (vehicleStatus === 'pending' ? hasAnyVehicleData(v) : Boolean(v.plate?.trim())))
+    : [];
   const carry = Array.isArray(item.carryItems)
     ? item.carryItems
     : [...(item.documents || []), ...(item.tools || []), ...(item.uniforms || [])];
@@ -306,7 +347,8 @@ export function toUnified(item: ScheduleItem): UnifiedView {
     convenorUnit: item.convenor?.unit?.trim() || '',
     attendees: legacyAttendees(item, host),
     carryItems: carry,
-    needVehicle: typeof item.needVehicle === 'boolean' ? item.needVehicle : vehicles.length > 0,
+    needVehicle,
+    vehicleStatus,
     vehicles,
   };
 }
@@ -391,6 +433,7 @@ export function createBlankUnifiedItem(date: string, kind: ItemKind = 'task'): S
     attendees: [],
     carryItems: [],
     needVehicle: false,
+    vehicleStatus: 'none',
     manpower: createEmptyManpower(),
     guardShifts: [],
     vehicleGroups: [],
@@ -426,6 +469,7 @@ export function normalizeForEdit(item: ScheduleItem): ScheduleItem {
     attendees: [...u.attendees],
     carryItems: [...u.carryItems],
     needVehicle: u.needVehicle,
+    vehicleStatus: u.vehicleStatus,
     remark: remarkOf(item),
   };
 }

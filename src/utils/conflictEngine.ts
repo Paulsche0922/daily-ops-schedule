@@ -1,6 +1,7 @@
 import { COMPANY_UNITS, INDEPENDENT_CAMP_ZONES } from '../data/defaultSeeds';
 import type { ConflictIssue, ScheduleItem } from '../types/schedule';
 import { buildCoordinationMessage } from './lineFormatter';
+import { vehicleStatusOf } from './unified';
 
 const BROAD_VENUE_IGNORE = new Set([
   '各連營舍',
@@ -322,7 +323,8 @@ export function runItemSanityChecks(
 ): ConflictIssue[] {
   const issues: ConflictIssue[] = [];
 
-  // 1. 有填車號但漏填車長或駕駛 ＋ 嚴禁同車車長與駕駛重複同一人
+  // 1. 有填車號但漏填車長或駕駛 ＋ 嚴禁同車車長與駕駛重複同一人（車輛資料暫定時不列缺填警告）
+  const vehicleStatus = vehicleStatusOf(item);
   for (const vg of item.vehicleGroups) {
     for (const v of vg.vehicles) {
       if (
@@ -338,7 +340,7 @@ export function runItemSanityChecks(
           detail: `同一輛車不可由「${v.commander}」同時兼任車長與駕駛，請更換其中一員`,
           targetItemId: item.id,
         });
-      } else if (v.plate.trim() && (!v.commander.trim() || !v.driver.trim())) {
+      } else if (vehicleStatus === 'confirmed' && v.plate.trim() && (!v.commander.trim() || !v.driver.trim())) {
         const missing = [
           !v.commander.trim() ? '車長' : '',
           !v.driver.trim() ? '駕駛' : '',

@@ -433,8 +433,8 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           <Row icon="🚗" label="派車" muted={!u.needVehicle}>
             {!u.needVehicle ? (
               '不需要'
-            ) : u.vehicles.length === 0 ? (
-              '需要（車號待補）'
+            ) : u.vehicleStatus === 'pending' || u.vehicles.length === 0 ? (
+              '需要（車輛資料暫定）'
             ) : (
               <ul className="space-y-0.5">
                 {u.vehicles.map((v) => (

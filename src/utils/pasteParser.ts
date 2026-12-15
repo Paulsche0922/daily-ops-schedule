@@ -863,6 +863,7 @@ export function entryToScheduleItem(e: ParsedEntry, sortOrder: number): Schedule
     attendees: e.attendees,
     carryItems: e.carryItems,
     needVehicle: Boolean(e.needVehicle),
+    vehicleStatus: !e.needVehicle ? 'none' : vehicles.length > 0 ? 'confirmed' : 'pending',
     vehicleGroups: vehicles.length
       ? [{ id: 'vg-main', groupTitle: '', displayStyle: 'inline', vehicles }]
       : [],
