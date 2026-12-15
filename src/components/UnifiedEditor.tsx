@@ -2,7 +2,7 @@ import { TimeChoices } from './TimeChoices';
 import { DatePickerField } from './DatePickerField';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
-import { AlertTriangle, ArrowRight, Calendar, ChevronDown, ChevronUp, Phone, Plus, Trash2, Undo2, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Calendar, Check, ChevronDown, ChevronUp, Phone, Plus, Trash2, Undo2, X } from 'lucide-react';
 import {
   getAllPlaces,
   getAreas,
@@ -728,11 +728,12 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   const [carryQty, setCarryQty] = useState('');
   const [carryErr, setCarryErr] = useState('');
   const [carryPending, setCarryPending] = useState<{ name: string; qty: string } | null>(null);
-  // 派車：選「＋新車」的車輛、略過存檔的車號、剛移除可回復的車輛、車輛明細展開狀態
+  // 派車：選「＋新車」的車輛、略過存檔的車號、剛移除可回復的車輛、車輛明細展開與確認提示
   const [manualVeh, setManualVeh] = useState<string[]>([]);
   const [vehSkip, setVehSkip] = useState<string[]>([]);
   const [removedVehicles, setRemovedVehicles] = useState<{ index: number; vehicle: VehicleEntry }[]>([]);
-  const [vehicleDetailsOpen, setVehicleDetailsOpen] = useState(() => vehicleStatusOf(value) === 'confirmed');
+  const [vehicleDetailsOpen, setVehicleDetailsOpen] = useState(false);
+  const [vehicleConfirmErrs, setVehicleConfirmErrs] = useState<string[]>([]);
 
   const [attDraftText, setAttDraftText] = useState('');
   const [showPreview, setShowPreview] = useState(true);
@@ -764,7 +765,8 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     setManualVeh([]);
     setVehSkip([]);
     setRemovedVehicles([]);
-    setVehicleDetailsOpen(vehicleStatusOf(value) === 'confirmed');
+    setVehicleDetailsOpen(false);
+    setVehicleConfirmErrs([]);
     setStartTouched(false);
     setEndTouched(false);
     setSubmitAttempted(false);
@@ -776,7 +778,6 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   const kind: ItemKind = value.kind ?? 'task';
   const vehicleStatus: VehicleStatus = vehicleStatusOf(value);
   const vehicles = getVehicles(value);
-  const filledVehicleCount = vehicles.filter(hasAnyVehicleData).length;
   const finalPreview = useMemo(() => finalizeItem(value), [value]);
   const lineText = useMemo(
     () => formatSingleItemToLine(finalPreview, { includePhone: true, compact: false }),
@@ -991,30 +992,65 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   };
 
   // ── 車輛 ──
-  const setVehicleList = (list: VehicleEntry[]) => onChange(withVehicles(value, list));
-  const updateVehicle = (idx: number, p: Partial<VehicleEntry>) => {
-    setVehicleList(vehicles.map((v, i) => (i === idx ? { ...v, ...p } : v)));
-  };
-  const handleVehicleStatusChange = (nextStatus: VehicleStatus) => {
+  const clearVehicleErrors = () => {
+    setVehicleConfirmErrs([]);
     setErrors((prev) =>
       prev.length ? prev.filter((er) => !er.startsWith('派車：') && !/^第 \d+ 台車：/.test(er)) : prev
     );
-    if (nextStatus === 'none') {
+  };
+  const setVehicleList = (list: VehicleEntry[]) => {
+    if (vehicleConfirmErrs.length) setVehicleConfirmErrs([]);
+    onChange(withVehicles(value, list));
+  };
+  const updateVehicle = (idx: number, p: Partial<VehicleEntry>) => {
+    setVehicleList(vehicles.map((v, i) => (i === idx ? { ...v, ...p } : v)));
+  };
+  const validateVehiclesForConfirm = (list: VehicleEntry[]): string[] => {
+    const errs: string[] = [];
+    if (list.length === 0) {
+      errs.push('請先新增並填寫車輛資料');
+      return errs;
+    }
+    list.forEach((v, i) => {
+      const prefix = list.length > 1 ? `第 ${i + 1} 台車：` : '';
+      const missing: string[] = [];
+      if (!v.plate.trim()) missing.push('車號');
+      if (!v.custodianUnit.trim()) missing.push('管理單位');
+      if (!(v.assemblyPoint || '').trim()) missing.push('🚩集合點');
+      if (!(v.destination || '').trim()) missing.push('➡️ 前往地點');
+      if (missing.length > 0) {
+        errs.push(`${prefix}請補填${missing.join('、')}`);
+      }
+      if (hasDupCrew(v)) {
+        errs.push(`${prefix}車長與駕駛不能是同一人`);
+      }
+    });
+    return errs;
+  };
+  const handleToggleNeedVehicle = (need: boolean) => {
+    clearVehicleErrors();
+    if (!need) {
       patch({ needVehicle: false, vehicleStatus: 'none' });
       setVehicleDetailsOpen(false);
       return;
     }
-    if (nextStatus === 'pending') {
+    if (vehicleStatus === 'none') {
       patch({ needVehicle: true, vehicleStatus: 'pending' });
       setVehicleDetailsOpen(false);
+    }
+  };
+  const handleConfirmVehicleDetails = () => {
+    const errs = validateVehiclesForConfirm(vehicles);
+    if (errs.length > 0) {
+      setVehicleConfirmErrs(errs);
       return;
     }
-    if (vehicles.length === 0) {
-      onChange({ ...withVehicles(value, [blankVehicle()]), needVehicle: true, vehicleStatus: 'confirmed' });
-    } else {
-      patch({ needVehicle: true, vehicleStatus: 'confirmed' });
-    }
-    setVehicleDetailsOpen(true);
+    clearVehicleErrors();
+    patch({ needVehicle: true, vehicleStatus: 'confirmed' });
+  };
+  const handleRevertVehiclePending = () => {
+    clearVehicleErrors();
+    patch({ needVehicle: true, vehicleStatus: 'pending' });
   };
   const dictVehicle = (plate: string) =>
     plate.trim() ? dict.vehicles.find((x) => x.plate.toUpperCase() === normalizePlate(plate)) : undefined;
@@ -1176,35 +1212,11 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       });
       if (hasVehErr) setVehicleDetailsOpen(true);
     } else if (vehicleStatus === 'confirmed') {
-      let hasVehErr = false;
-      if (vehicles.length === 0) {
-        errs.push('派車：請填寫車輛明細（若資料尚未確定可改選「需用車・暫定」）');
-        hasVehErr = true;
+      const vehErrs = validateVehiclesForConfirm(vehicles);
+      if (vehErrs.length > 0) {
+        vehErrs.forEach((msg) => errs.push(msg.startsWith('第 ') ? msg : `派車：${msg}`));
+        setVehicleDetailsOpen(true);
       }
-      vehicles.forEach((v, i) => {
-        const n = `第 ${i + 1} 台車`;
-        if (!v.plate.trim()) {
-          errs.push(`${n}：請選擇車號`);
-          hasVehErr = true;
-        }
-        if (!v.custodianUnit.trim()) {
-          errs.push(`${n}：請填管理單位`);
-          hasVehErr = true;
-        }
-        if (!(v.assemblyPoint || '').trim()) {
-          errs.push(`${n}：請填 🚩集合點`);
-          hasVehErr = true;
-        }
-        if (!(v.destination || '').trim()) {
-          errs.push(`${n}：請填 ➡️ 前往地點`);
-          hasVehErr = true;
-        }
-        if (hasDupCrew(v)) {
-          errs.push(`${n}：車長與駕駛不能是同一人`);
-          hasVehErr = true;
-        }
-      });
-      if (hasVehErr) setVehicleDetailsOpen(true);
     }
     setErrors(errs);
     if (errs.length) {
@@ -1828,39 +1840,32 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       {/* 7 派車 */}
       <FieldCard num={7} label="派車">
         <fieldset>
-          <legend className="visually-hidden">派車狀態</legend>
-          <div className="grid grid-cols-3 gap-1.5">
-            {(
-              [
-                { v: 'none', main: '不需用車', sub: '' },
-                { v: 'pending', main: '需用車', sub: '・暫定' },
-                { v: 'confirmed', main: '需用車', sub: '・已確認' },
-              ] as { v: VehicleStatus; main: string; sub: string }[]
-            ).map((opt) => {
-              const active = vehicleStatus === opt.v;
-              const activeCls =
-                opt.v === 'pending'
-                  ? 'border-amber-600 bg-amber-100 text-amber-950 ring-1 ring-amber-500 shadow-sm'
-                  : opt.v === 'confirmed'
-                    ? 'border-emerald-700 bg-emerald-600 text-white shadow-sm'
-                    : 'border-slate-900 bg-slate-900 text-white shadow-sm';
+          <legend className="visually-hidden">是否需要派車</legend>
+          <div className="grid grid-cols-2 gap-2">
+            {[
+              { need: false, label: '不需用車' },
+              { need: true, label: '需用車' },
+            ].map((opt) => {
+              const active = (vehicleStatus !== 'none') === opt.need;
+              const activeCls = opt.need
+                ? 'border-emerald-700 bg-emerald-600 text-white shadow-sm'
+                : 'border-slate-900 bg-slate-900 text-white shadow-sm';
               return (
                 <label
-                  key={opt.v}
-                  className={`flex min-h-[52px] cursor-pointer flex-wrap items-center justify-center rounded-xl border-2 px-1.5 py-2 text-center text-[13px] font-extrabold leading-snug transition focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-emerald-600 sm:px-2.5 sm:text-sm ${
+                  key={String(opt.need)}
+                  className={`flex min-h-[52px] cursor-pointer items-center justify-center rounded-xl border-2 px-3 py-2 text-center text-base font-extrabold transition focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-emerald-600 ${
                     active ? activeCls : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
                   <input
                     type="radio"
-                    name={`${uid}-veh-status`}
-                    value={opt.v}
+                    name={`${uid}-veh-need`}
+                    value={opt.need ? 'need' : 'none'}
                     checked={active}
-                    onChange={() => handleVehicleStatusChange(opt.v)}
+                    onChange={() => handleToggleNeedVehicle(opt.need)}
                     className="sr-only"
                   />
-                  <span className="whitespace-nowrap">{opt.main}</span>
-                  {opt.sub && <span className="whitespace-nowrap">{opt.sub}</span>}
+                  {opt.label}
                 </label>
               );
             })}
@@ -1868,9 +1873,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
         </fieldset>
 
         {vehicleStatus === 'pending' && (
-          <p className="text-xs text-slate-600">
-            向他人借車、車號或車長／駕駛還沒確定時可直接儲存上表，之後再由「編輯」補資料並改為已確認。
-          </p>
+          <p className="text-xs text-slate-600">資料未定可先儲存</p>
         )}
 
         {vehicleStatus !== 'none' && (
@@ -1888,22 +1891,21 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
               }}
               className="flex min-h-[48px] w-full items-center justify-between gap-2 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-left text-sm font-extrabold text-slate-900 transition hover:bg-slate-100"
             >
-              <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                <span>車輛明細</span>
-                {vehicleStatus === 'pending' && (
-                  <span className="text-xs font-semibold text-slate-500">
-                    {filledVehicleCount > 0
-                      ? `（已填 ${filledVehicleCount} 筆，未知可留空）`
-                      : '（選填，已知先填、未知留空）'}
-                  </span>
-                )}
-              </span>
-              <span className="inline-flex shrink-0 items-center gap-1 text-xs font-extrabold text-emerald-800">
-                {vehicleDetailsOpen ? '收合' : '展開'}
+              <span>車輛明細</span>
+              <span className="inline-flex shrink-0 items-center gap-2">
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-extrabold ${
+                    vehicleStatus === 'confirmed'
+                      ? 'bg-emerald-100 text-emerald-900 ring-1 ring-emerald-400'
+                      : 'bg-amber-100 text-amber-950 ring-1 ring-amber-400'
+                  }`}
+                >
+                  {vehicleStatus === 'confirmed' ? '已確認' : '暫定'}
+                </span>
                 {vehicleDetailsOpen ? (
-                  <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                  <ChevronUp className="h-4 w-4 text-slate-600" aria-hidden="true" />
                 ) : (
-                  <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                  <ChevronDown className="h-4 w-4 text-slate-600" aria-hidden="true" />
                 )}
               </span>
             </button>
@@ -2177,14 +2179,44 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                     </div>
                   );
                 })}
-                <button
-                  type="button"
-                  onClick={addVehicleRow}
-                  className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border-2 border-dashed border-slate-400 px-4 text-sm font-bold text-slate-700 hover:bg-slate-50"
-                >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  {vehicles.length === 0 ? '新增車輛資料' : '再加一台車'}
-                </button>
+                {vehicleConfirmErrs.length > 0 && (
+                  <ul
+                    role="alert"
+                    className="space-y-1 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs font-bold text-red-800"
+                  >
+                    {vehicleConfirmErrs.map((er) => (
+                      <li key={er}>⚠️ {er}</li>
+                    ))}
+                  </ul>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2.5">
+                  <button
+                    type="button"
+                    onClick={addVehicleRow}
+                    className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border-2 border-dashed border-slate-400 px-3.5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    {vehicles.length === 0 ? '新增車輛資料' : '再加一台車'}
+                  </button>
+                  {vehicleStatus === 'confirmed' ? (
+                    <button
+                      type="button"
+                      onClick={handleRevertVehiclePending}
+                      className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-amber-400 bg-amber-50 px-3.5 text-sm font-extrabold text-amber-950 hover:bg-amber-100"
+                    >
+                      改回暫定
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleConfirmVehicleDetails}
+                      className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700 sm:flex-none"
+                    >
+                      <Check className="h-4 w-4" aria-hidden="true" />
+                      確認車輛資料
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
