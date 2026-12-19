@@ -5,17 +5,22 @@ import dayjs from 'dayjs';
 import 'dayjs/locale/zh-tw';
 import {
   ArrowRight,
-  Calendar,
-  CheckCircle2,
+  ArrowUpDown,
+  CalendarDays,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   ClipboardPaste,
+  Clock,
   Copy,
   Download,
+  FileText,
   History,
   KeyRound,
   Lock,
   LogOut,
+  Moon,
   Plus,
   Printer,
   Save,
@@ -23,7 +28,9 @@ import {
   Share2,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Star,
+  Sun,
   Trash2,
   Undo2,
   X,
@@ -95,7 +102,7 @@ import {
 
 dayjs.locale('zh-tw');
 
-type KindFilter = 'all' | 'meeting' | 'task';
+type KindFilter = 'all' | 'meeting' | 'task' | 'changed';
 
 type SlotTime = { startTime: string; isTBD: boolean };
 
@@ -111,11 +118,20 @@ interface BoardPageProps {
   selectedDate: string;
   onChangeDate: (d: string) => void;
   onOpenFavorites: (where: FavReturn) => void;
+  theme?: 'day' | 'night';
+  onToggleTheme?: () => void;
 }
 
 const isHHMM = (t: string) => /^\d{4}$/.test(t);
 
-export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate: rawChangeDate, onOpenFavorites, onNavigate }) => {
+export const BoardPage: React.FC<BoardPageProps> = ({
+  selectedDate,
+  onChangeDate: rawChangeDate,
+  onOpenFavorites,
+  onNavigate,
+  theme = 'day',
+  onToggleTheme,
+}) => {
   const todayStr = useMemo(() => dayjs().format('YYYY-MM-DD'), []);
   const [dailyDoc, setDailyDoc] = useState<DailyScheduleDoc | null>(null);
   const [items, setItems] = useState<ScheduleItem[]>([]);
@@ -126,7 +142,6 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const [exportMsg, setExportMsg] = useState('');
   const [editing, setEditing] = useState<ScheduleItem | null>(null);
   const [editorTitle, setEditorTitle] = useState('');
-  const [showLinePreview, setShowLinePreview] = useState(false);
   const [pending, setPending] = useState<PendingOrder | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [copyModalOpen, setCopyModalOpen] = useState(false);
@@ -176,7 +191,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const applyDateChange = (d: string) => {
     setPending(null);
     setShowHistoryLog(false);
-    setShowLinePreview(false);
+    setSheet(null);
     setJumpId('');
     setExpandedIds(new Set());
     setDeleteSelectMode(false);
@@ -186,6 +201,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     if (d !== selectedDate) {
       setDailyDoc(null);
       setItems([]);
+      setKindFilter((f) => (f === 'changed' ? 'all' : f));
     }
     rawChangeDate(d);
   };
@@ -255,7 +271,12 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const visibleItems = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
     return displayItems.filter((it) => {
-      if (kindFilter !== 'all' && kindOf(it) !== kindFilter) return false;
+      if (kindFilter === 'changed') {
+        const postTag = approvalView.itemTags[it.id];
+        if (!isItemHighlightedOnWeb(it, docForExport, postTag) && !postTag) return false;
+      } else if (kindFilter !== 'all' && kindOf(it) !== kindFilter) {
+        return false;
+      }
       if (!kw) return true;
       const u = toUnified(it);
       const hay = [
@@ -274,7 +295,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         .toLowerCase();
       return hay.includes(kw);
     });
-  }, [displayItems, kindFilter, keyword]);
+  }, [displayItems, kindFilter, keyword, approvalView.itemTags, docForExport]);
 
   // 依時間分段
   const sections = useMemo(() => {
@@ -342,9 +363,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
 
   // 日表、跨日搜尋與本機顯示偏好
   const [week, setWeek] = useState(false);
-  const [more, setMore] = useState(false);
   const [reorder, setReorder] = useState(false);
-  const [sheet, setSheet] = useState<'search' | 'add' | 'pick' | null>(null);
+  const [sheet, setSheet] = useState<'search' | 'add' | 'pick' | 'more' | 'line' | 'history' | null>(null);
   const [templateOnly, setTemplateOnly] = useState(false);
   const [jumpId, setJumpId] = useState('');
   const [roomy, setRoomy] = useState(() => {
@@ -357,7 +377,6 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const jump = (day: string, id: string) => {
     setSheet(null);
     setWeek(false);
-    setMore(false);
     setReorder(false);
     setKeyword('');
     setKindFilter('all');
@@ -841,11 +860,33 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     flash(`⭐ 已存成常用行程「${it.title}」`);
   };
 
-  const filterBtns: { id: KindFilter; label: string }[] = [
-    { id: 'all', label: `全部 ${displayItems.length}` },
-    { id: 'meeting', label: `📌 會議 ${meetingCount}` },
-    { id: 'task', label: `📋 行程 ${displayItems.length - meetingCount}` },
+  const changedCount = useMemo(
+    () =>
+      displayItems.filter((it) => {
+        const postTag = approvalView.itemTags[it.id];
+        return Boolean(postTag || isItemHighlightedOnWeb(it, docForExport, postTag));
+      }).length,
+    [displayItems, approvalView.itemTags, docForExport]
+  );
+
+  const filterBtns: { id: KindFilter; label: string; count: number }[] = [
+    { id: 'all', label: '全部', count: displayItems.length },
+    { id: 'meeting', label: '會議', count: meetingCount },
+    { id: 'task', label: '勤務', count: displayItems.length - meetingCount },
+    ...(approvalView.state === 'renew' && changedCount > 0
+      ? [{ id: 'changed' as KindFilter, label: '異動', count: changedCount }]
+      : []),
   ];
+
+  const rosterEntries = useMemo(() => {
+    const out: { label: string; value: string }[] = [];
+    if (docForExport.dutyRoster?.unitCommander) out.push({ label: '留守主官', value: docForExport.dutyRoster.unitCommander });
+    if (docForExport.dutyRoster?.dutyOfficer) out.push({ label: '值日官', value: docForExport.dutyRoster.dutyOfficer });
+    if (docForExport.commandPostRoster?.commander) out.push({ label: '指揮所長', value: docForExport.commandPostRoster.commander });
+    if (docForExport.commandPostRoster?.seniorOfficer) out.push({ label: '高勤官', value: docForExport.commandPostRoster.seniorOfficer });
+    if (docForExport.commandPostRoster?.controller) out.push({ label: '指管長', value: docForExport.commandPostRoster.controller });
+    return out;
+  }, [docForExport.dutyRoster, docForExport.commandPostRoster]);
 
   const latestUndo = undoBatches[0] || null;
   const approvalHistoryList = docForExport.approvalHistory || [];
@@ -873,825 +914,642 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
     approvalHistoryList.length > 0 || allDepartureNotices.length > 0 || itemHistoricalChanges.length > 0;
   const editingIsExisting = Boolean(editing && items.some((it) => it.id === editing.id));
 
+  const renewSummaryParts = [
+    approvalView.newCount > 0 ? `NEW ${approvalView.newCount}` : '',
+    approvalView.updatedCount > 0 ? `更新 ${approvalView.updatedCount}` : '',
+    approvalView.cancelledCount > 0 ? `取消 ${approvalView.cancelledCount}` : '',
+    approvalView.reorderedAfterApproval && approvalView.updatedCount === 0 ? '順序異動' : '',
+  ].filter(Boolean);
+
   return (
-    <div className="ops-board space-y-3 pb-28 md:pb-10" data-density={roomy ? 'roomy' : 'compact'}>
-      <div className="ops-head print:hidden">
-        <div>
-          <h1><Calendar size={22} />工管表</h1>
-          <div className="ops-segment">
-            <button aria-pressed={!week} onClick={() => setWeek(false)}>日表</button>
-            <button aria-pressed={week} disabled={!!pending || deleteSelectMode}
-              onClick={() => { setWeek(true); setMore(false); }}>7 日綜整</button>
-          </div>
-        </div>
-        <div>
-          <button aria-label="前一天" onClick={() => onChangeDate(dayjs(selectedDate).subtract(1,'day').format('YYYY-MM-DD'))}>〈</button>
-          <label>{dayjs(selectedDate).format('YYYY 年 M 月 D 日 週dd')}
-            <input type="date" aria-label="選擇日期" value={selectedDate} onChange={e => e.target.value && onChangeDate(e.target.value)} />
-          </label>
-          <button aria-label="後一天" onClick={() => onChangeDate(dayjs(selectedDate).add(1,'day').format('YYYY-MM-DD'))}>〉</button>
-          <button onClick={() => onChangeDate(todayStr)}>今天</button>
-        </div>
-      </div>
-      <div className="ops-tools print:hidden">
-        <button disabled={!!pending || deleteSelectMode} onClick={() => setSheet('search')}><Search size={18}/>搜尋行程</button>
-        <div className="ops-segment">
-          <button aria-pressed={!roomy} onClick={() => setDensity(false)}>緊湊</button>
-          <button aria-pressed={roomy} onClick={() => setDensity(true)}>舒展</button>
-        </div>
-      </div>
-      {!pending && !deleteSelectMode && <div className="ops-bar print:hidden">
-        {week ? <span>選行程回到日表</span> : <>
-          <span>{approvalView.state === 'renew' ? 'RENEW' : approvalView.state === 'approved' ? '已核定' : '待核定'}</span>
-          {approvalView.state !== 'approved' && <button onClick={handleRequestApprove} disabled={!dailyDoc || dailyDoc.date !== selectedDate}>核定</button>}
-          <button onClick={handleCopyAll} disabled={!dailyDoc || dailyDoc.date !== selectedDate}>複製 LINE</button>
-          <button aria-expanded={more} onClick={() => { setMore(!more); window.scrollTo({top:0}); }}>更多</button>
-        </>}
-        <button onClick={() => setSheet('add')}><Plus size={16}/>新增</button>
-      </div>}
-      <ModalDialog open={!!sheet} onClose={() => setSheet(null)} maxWidthClass="ops-sheet w-full max-w-lg"
-        title={sheet === 'search' ? '搜尋行程' : sheet === 'pick' ? '套用常用行程' : '新增'}>
-        {sheet === 'search' && <ScheduleRange date={selectedDate} search onJump={jump}/>}
-        {sheet === 'add' && <div className="ops-menu">
-          <button onClick={() => { setSheet(null); openNew(); }}>新增行程<small>預設 {selectedDate}（表單內可改日期）</small></button>
-          <button onClick={openCopy}>從其他日期複製<small>複製到 {selectedDate}</small></button>
-          <button onClick={() => setSheet('pick')}>套用常用行程<small>帶入表單後可修改</small></button>
-          <button onClick={() => { setSheet(null); setTemplateOnly(true); setEditorTitle('新增常用行程'); setEditing(createBlankUnifiedItem(selectedDate)); }}>新增常用行程<small>只存為範本，不加入當日</small></button>
-        </div>}
-        {sheet === 'pick' && <div className="ops-menu">
-          {templates.map(tpl => <button key={tpl.id} onClick={() => {
-            setSheet(null);
-            setEditorTitle('➕ 新增行程／會議');
-            setEditing(templateToScheduledItem(tpl, selectedDate, nextSortOrder(items), Date.now()));
-          }}>{tpl.name}<small>{[tpl.item.startTime || '待定', tpl.item.endTime].filter(Boolean).join('－')}</small></button>)}
-          {!templates.length && <p>尚無範本，請先新增常用行程。</p>}
-        </div>}
-      </ModalDialog>
-      {week && <ScheduleRange key={selectedDate} date={selectedDate} onJump={jump} />}
-      <div className={week ? 'hidden' : 'space-y-3'}>
-      <div className={more ? 'space-y-3' : 'hidden print:block'}>
-        <div className="flex justify-around md:hidden print:hidden">
-          <button disabled={!!pending} onClick={() => onNavigate('add')}>完整新增頁</button>
-          <button disabled={!!pending} onClick={() => onNavigate('favorites')}>管理常用行程</button>
-        </div>
-        <button className="ops-order print:hidden" disabled={!!pending || isFilteredView || deleteSelectMode}
-          onClick={() => { setReorder(!reorder); setMore(false); }}>{reorder ? '結束排序' : '調整行程順序'}</button>
-
-      {/* 一鍵輸出 */}
-      <section
-        aria-label="一鍵輸出"
-        className="space-y-2.5 rounded-2xl bg-slate-900 p-3.5 text-white shadow-elevated print:hidden"
-      >
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <button
-            type="button"
-            onClick={handleCopyAll}
-            className="col-span-2 inline-flex min-h-[52px] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-slate-950 hover:bg-emerald-400 sm:col-span-1"
-          >
-            <Copy className="h-5 w-5" aria-hidden="true" />
-            一鍵複製 LINE
-          </button>
-          <button
-            type="button"
-            onClick={handleShare}
-            className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-slate-700 px-3 text-sm font-bold hover:bg-slate-600"
-          >
-            <Share2 className="h-4 w-4" aria-hidden="true" />
-            分享（LINE／簡訊）
-          </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-slate-700 px-3 text-sm font-bold hover:bg-slate-600"
-          >
-            <Printer className="h-4 w-4" aria-hidden="true" />
-            列印/PDF
-          </button>
-          <button
-            type="button"
-            onClick={handleDownload}
-            className="col-span-2 inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-slate-700 px-3 text-sm font-bold hover:bg-slate-600 sm:col-span-1"
-          >
-            <Download className="h-4 w-4" aria-hidden="true" />
-            下載文字檔
-          </button>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-          <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 font-semibold">
-            <input
-              type="checkbox"
-              checked={includePhone}
-              onChange={(e) => setIncludePhone(e.target.checked)}
-              className="h-4 w-4 accent-emerald-500"
-            />
-            輸出包含電話
-          </label>
-          <button
-            type="button"
-            onClick={() => setShowLinePreview((v) => !v)}
-            aria-expanded={showLinePreview}
-            className="inline-flex min-h-[40px] items-center gap-1 font-bold text-emerald-300"
-          >
-            {showLinePreview ? '收合' : '看'} LINE 全文
-            {showLinePreview ? (
-              <ChevronUp className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="h-4 w-4" aria-hidden="true" />
-            )}
-          </button>
-        </div>
-        <p role="status" className="min-h-[1.25rem] text-sm font-bold text-emerald-300">
-          {exportMsg}
-        </p>
-        {pending && (
-          <p className="rounded-lg bg-amber-300 px-3 py-2 text-sm font-bold text-amber-950">
-            ⚠️ 拖曳調整尚未存檔，輸出的仍是存檔前的順序；按下方「存檔」後網頁與 LINE／簡訊會同步。
-          </p>
-        )}
-        {showLinePreview && (
-          <pre className="max-h-96 overflow-y-auto overscroll-contain whitespace-pre-wrap rounded-xl bg-white p-3.5 font-sans text-sm leading-relaxed text-slate-900">
-            {fullText}
-          </pre>
-        )}
-      </section>
-
-      {/* 日期列 */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-card print:border-0 print:shadow-none">
-        <div className="flex flex-wrap items-center justify-start gap-2.5 sm:gap-3">
-          <h1 className="flex flex-wrap items-center gap-2 text-lg font-extrabold text-slate-900 sm:text-xl">
-            <span>{dayjs(selectedDate).format('YYYY/MM/DD（dd）')} 工管表</span>
-            {approvalView.state === 'approved' ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-extrabold text-white">
-                ✅ 已核定{approvalView.approval?.approvedByName ? `（${approvalView.approval.approvedByName}）` : ''}
-              </span>
-            ) : approvalView.state === 'renew' ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-slate-900 px-2.5 py-0.5 text-xs font-extrabold text-amber-300 ring-2 ring-amber-400">
-                【RENEW】核定後有異動
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-bold text-slate-700">
-                尚未核定
-              </span>
-            )}
-          </h1>
-          <div className="flex items-center gap-2 print:hidden">
-            {selectedDate !== todayStr && (
-              <button
-                type="button"
-                onClick={() => onChangeDate(todayStr)}
-                className="min-h-[44px] rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm font-bold text-slate-700 hover:bg-slate-100"
-              >
-                回今日
-              </button>
-            )}
-            <div className="relative flex items-center">
-              <label htmlFor="board-date" className="visually-hidden">
-                選擇日期
+    <div className="ops-board pb-24 md:pb-8" data-density={roomy ? 'roomy' : 'compact'}>
+      {/* Unified Command Header */}
+      <section aria-label="工管表標題與日期列" className="ops-head print:hidden">
+        <div className="ops-head-top">
+          <div className="ops-head-brand">
+            <div className="ops-brand-mark flex h-8 w-8 shrink-0 items-center justify-center rounded-lg md:hidden" aria-hidden="true">
+              <CalendarDays size={17} strokeWidth={2.2} />
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate">每日工管表</h1>
+              <label className="ops-date-picker">
+                <span>{dayjs(selectedDate).format('YYYY 年 M 月 D 日（週dd）')}</span>
+                <ChevronDown size={13} aria-hidden="true" />
+                <input
+                  id="board-date"
+                  type="date"
+                  aria-label="選擇日期"
+                  value={selectedDate}
+                  onChange={(e) => e.target.value && onChangeDate(e.target.value)}
+                />
               </label>
-              <Calendar className="pointer-events-none absolute left-3 h-4 w-4 text-slate-500" aria-hidden="true" />
-              <input
-                id="board-date"
-                type="date"
-                value={selectedDate}
-                onChange={(e) => e.target.value && onChangeDate(e.target.value)}
-                className="min-h-[44px] rounded-xl border border-slate-400 bg-white pl-9 pr-2 font-mono text-base font-bold"
-              />
+            </div>
+          </div>
+
+          <div className="ops-head-actions">
+            {onToggleTheme && (
+              <button
+                type="button"
+                className="ops-theme-btn"
+                onClick={onToggleTheme}
+                aria-label={theme === 'night' ? '切換日間模式' : '切換夜間值勤模式'}
+                title={theme === 'night' ? '日間模式' : '夜間值勤'}
+              >
+                {theme === 'night' ? <Sun size={17} strokeWidth={2.2} /> : <Moon size={17} strokeWidth={2.2} />}
+              </button>
+            )}
+            <div className="ops-segment" role="group" aria-label="檢視切換">
+              <button type="button" aria-pressed={!week} onClick={() => setWeek(false)}>
+                日表
+              </button>
+              <button
+                type="button"
+                aria-pressed={week}
+                disabled={Boolean(pending) || deleteSelectMode}
+                onClick={() => {
+                  setWeek(true);
+                  setSheet(null);
+                }}
+              >
+                7日
+              </button>
             </div>
           </div>
         </div>
-        <div
-          ref={dateStripRef}
-          role="region"
-          aria-label="快速切換日期"
-          tabIndex={0}
-          className="no-scrollbar mt-3 flex gap-1.5 overflow-x-auto overscroll-x-contain pb-1 print:hidden"
-        >
-          {stripDates.map((d) => {
-            const sel = d === selectedDate;
-            const isToday = d === todayStr;
-            return (
-              <button
-                key={d}
-                type="button"
-                data-date={d}
-                onClick={() => onChangeDate(d)}
-                aria-current={sel ? 'date' : undefined}
-                className={`flex min-h-[56px] min-w-[64px] shrink-0 flex-col items-center justify-center rounded-xl border px-2 text-xs transition ${
-                  sel
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : isToday
-                      ? 'border-emerald-400 bg-emerald-50 text-emerald-950'
-                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <span className="opacity-80">{isToday ? '今日' : dayjs(d).format('dd')}</span>
-                <span className="font-mono text-sm font-extrabold">{dayjs(d).format('MM/DD')}</span>
-                <span className="text-[11px]">{summaries[d]?.totalApprovedCount ?? 0}+</span>
-              </button>
-            );
-          })}
-        </div>
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 print:hidden">
+
+        <div className="ops-datebar">
           <button
             type="button"
-            onClick={openCopy}
-            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border-2 border-indigo-500 bg-indigo-50 px-3.5 text-sm font-extrabold text-indigo-950 shadow-sm transition hover:bg-indigo-100 sm:w-auto"
+            className="ops-day-nav hidden sm:inline-flex"
+            aria-label="前一天"
+            onClick={() => onChangeDate(dayjs(selectedDate).subtract(1, 'day').format('YYYY-MM-DD'))}
           >
-            <History className="h-4 w-4 shrink-0 text-indigo-700" aria-hidden="true" />
-            <span>
-              從其他日期複製行程（預設 {dayjs(selectedDate).subtract(1, 'day').format('MM/DD')} →{' '}
-              {dayjs(selectedDate).format('MM/DD')}）
-            </span>
+            <ChevronLeft size={16} />
+          </button>
+
+          <div
+            ref={dateStripRef}
+            role="region"
+            aria-label="快速切換日期"
+            tabIndex={0}
+            className="ops-datestrip"
+          >
+            {stripDates.map((d) => {
+              const sel = d === selectedDate;
+              const isToday = d === todayStr;
+              const badge = summaries[d];
+              const dotClass =
+                sel && approvalView.state === 'renew'
+                  ? 'rnw'
+                  : (sel && approvalView.state === 'approved') || badge?.status === 'locked'
+                    ? 'ok'
+                    : '';
+              const hasDot = Boolean(dotClass || (badge?.totalApprovedCount ?? 0) > 0 || (sel && displayItems.length > 0));
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  data-date={d}
+                  onClick={() => onChangeDate(d)}
+                  aria-current={sel ? 'date' : undefined}
+                  className="ops-day"
+                >
+                  <span className="w">{isToday ? '今日' : dayjs(d).format('dd')}</span>
+                  <span className="d">{dayjs(d).format('DD')}</span>
+                  <span className="dot-row">
+                    {hasDot ? <span className={`dot${dotClass ? ` ${dotClass}` : ''}`} /> : null}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            className="ops-day-nav hidden sm:inline-flex"
+            aria-label="後一天"
+            onClick={() => onChangeDate(dayjs(selectedDate).add(1, 'day').format('YYYY-MM-DD'))}
+          >
+            <ChevronRight size={16} />
+          </button>
+
+          <button type="button" className="ops-today-jump" onClick={() => onChangeDate(todayStr)}>
+            回今日
           </button>
         </div>
       </section>
 
-      <details className="print:hidden">
-        <summary className="ops-order">核定詳情與異動歷程</summary>
-      {/* 整日核定狀態與「已核定／重新核定」操作卡（一般人免登入填改，僅審核人輸入密碼審核） */}
-      <section
-        aria-label="整日核定狀態"
-        className={`space-y-3 rounded-2xl border-2 p-3.5 shadow-card print:hidden ${
-          approvalView.state === 'approved'
-            ? 'border-emerald-400 bg-emerald-50/80'
-            : approvalView.state === 'renew'
-              ? 'border-slate-900 bg-amber-50/90'
-              : 'border-slate-200 bg-white'
-        }`}
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1 space-y-1">
-            {approvalView.state === 'approved' && approvalView.approval ? (
-              <>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1 text-xs font-extrabold text-white">
-                    <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                    已核定（第 {approvalView.approval.version} 版）
-                  </span>
-                  <span className="text-xs font-extrabold text-emerald-950">
-                    最後審核人：{approvalView.approval.approvedByName}（
-                    {dayjs(approvalView.approval.approvedAt).format('YYYY/MM/DD HH:mm')}｜共{' '}
-                    {approvalView.approval.itemCount} 項）
-                  </span>
-                </div>
-                <p className="text-xs font-semibold text-emerald-900">
-                  LINE 訊息已標示「【已核定】」。一般人仍可免登入新增、修改或刪除行程；一旦有異動將顯示【RENEW】，並把新增【NEW】、修改【更新】與刪除【取消】反白標清楚。
-                </p>
-              </>
-            ) : approvalView.state === 'renew' && approvalView.approval ? (
-              <>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-extrabold text-amber-300 ring-1 ring-amber-400">
-                    <ShieldAlert className="h-4 w-4" aria-hidden="true" />
-                    【RENEW】核定後有異動
-                  </span>
-                  <span className="text-xs font-extrabold text-slate-900">
-                    {[
-                      approvalView.newCount > 0 ? `【NEW】新增 ${approvalView.newCount} 筆` : '',
-                      approvalView.updatedCount > 0 ? `【更新】修改 ${approvalView.updatedCount} 筆` : '',
-                      approvalView.cancelledCount > 0 ? `【取消】刪除 ${approvalView.cancelledCount} 筆` : '',
-                      approvalView.reorderedAfterApproval && approvalView.updatedCount === 0 ? '順序異動' : '',
-                    ]
-                      .filter(Boolean)
-                      .join('、')}
-                  </span>
-                  <span className="text-xs font-bold text-amber-950">
-                    （原最後審核人：{approvalView.approval.approvedByName}｜第 {approvalView.approval.version} 版）
-                  </span>
-                </div>
-                <p className="text-xs font-semibold text-amber-950">
-                  網頁已將異動項目反白標示，刪除項目亦保留【取消】標示不直接消失；LINE 訊息同步標示【RENEW】與各項異動。審核人確認後可再點「已核定」更新核定。
-                </p>
-              </>
-            ) : (
-              <>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-lg bg-slate-200 px-2.5 py-1 text-xs font-extrabold text-slate-800">
-                    尚未核定
-                  </span>
-                  <span className="text-xs font-bold text-slate-700">
-                    一般人免登入即可直接填寫、修改與刪除（目前共 {activeItems.length} 項）
-                  </span>
-                </div>
-                <p className="text-xs font-semibold text-slate-600">
-                  只有審核人需要點選「已核定」輸入密碼審核，系統會記錄最後審核人，並在 LINE 訊息標示「【已核定】」。
-                </p>
-              </>
-            )}
-          </div>
+      {/* Print-only title */}
+      <div className="hidden border-b border-slate-300 pb-2 print:block">
+        <h1 className="text-xl font-extrabold text-slate-900">
+          {dayjs(selectedDate).format('YYYY/MM/DD（dd）')} 工管表
+          {approvalView.state === 'approved' ? '【已核定】' : approvalView.state === 'renew' ? '【RENEW】' : ''}
+        </h1>
+      </div>
 
-          <div className="w-full shrink-0 sm:w-auto">
-            {approvalView.state === 'approved' ? (
-              <div className="inline-flex min-h-[46px] w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-600 bg-white px-4 text-sm font-extrabold text-emerald-900 sm:w-auto">
-                <CheckCircle2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-                當下版本已核定
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={handleRequestApprove}
-                className={`inline-flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-xl px-4 text-sm font-extrabold shadow-sm transition sm:w-auto ${
-                  approvalView.state === 'renew'
-                    ? 'bg-slate-900 text-amber-300 ring-2 ring-amber-400 hover:bg-slate-800'
-                    : 'bg-emerald-700 text-white hover:bg-emerald-800'
-                }`}
-              >
-                <Lock className="h-4 w-4" aria-hidden="true" />
-                {approvalView.state === 'renew' ? '已核定（重新核定・消除【RENEW】）' : '已核定'}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {authCtx.authenticated && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-300 bg-white/90 px-3 py-2 text-xs">
-            <span className="font-extrabold text-slate-800">
-              🔐 目前已登入審核身分{authCtx.approverName ? `（預設審核人：${authCtx.approverName}）` : ''}
-            </span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setApproverModalMode('change_password')}
-                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 font-bold text-slate-700 hover:bg-slate-100"
-              >
-                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                修改審核密碼
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSignOutApprover()}
-                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 font-bold text-slate-700 hover:bg-slate-100"
-              >
-                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                登出審核
-              </button>
-            </div>
-          </div>
-        )}
-
-        {hasAnyHistory && (
-          <div className="border-t border-slate-200/80 pt-2">
-            <button
-              type="button"
-              onClick={() => setShowHistoryLog((v) => !v)}
-              aria-expanded={showHistoryLog}
-              className="inline-flex min-h-[38px] w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white/80 px-3 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-slate-50"
-            >
-              <span className="inline-flex min-w-0 items-center gap-1.5 text-left">
-                <History className="h-3.5 w-3.5 shrink-0 text-slate-600" aria-hidden="true" />
-                <span className="truncate">
-                  修改歷程（項目 {itemHistoricalChanges.length} 筆
-                  {allDepartureNotices.length > 0 ? `｜移出 ${allDepartureNotices.length} 筆` : ''}
-                  {approvalHistoryList.length > 0 ? `｜核定 ${approvalHistoryList.length} 次` : ''}）
+      {/* Main Responsive Layout */}
+      <div className={`ops-layout${week ? ' is-week' : ''}`}>
+        {!week && (
+          <aside className="ops-sidebar print:hidden" aria-label="狀態與篩選控制">
+            {/* Approval Status + Compact Roster Band */}
+            <section className="ops-panel ops-meta-band" aria-label="整日核定狀態">
+              <div className="ops-status-line">
+                {approvalView.state === 'approved' ? (
+                  <span className="ops-status-pill approved">
+                    <ShieldCheck size={13} strokeWidth={2.4} aria-hidden="true" />
+                    已核定 v{approvalView.approval?.version ?? 1}
+                  </span>
+                ) : approvalView.state === 'renew' ? (
+                  <span className="ops-status-pill renew">
+                    <ShieldAlert size={13} strokeWidth={2.4} aria-hidden="true" />
+                    RENEW 異動中
+                  </span>
+                ) : (
+                  <span className="ops-status-pill open">
+                    <Clock size={13} strokeWidth={2.3} aria-hidden="true" />
+                    待核定草稿
+                  </span>
+                )}
+                <span className="ops-status-meta">
+                  {approvalView.state === 'renew'
+                    ? renewSummaryParts.join('、') || '順序異動'
+                    : approvalView.state === 'approved'
+                      ? approvalView.approval?.approvedByName || `共 ${activeItems.length} 項`
+                      : `共 ${activeItems.length} 項`}
                 </span>
-              </span>
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-extrabold text-slate-800">
-                {showHistoryLog ? '收合' : '展開'}
-                {showHistoryLog ? (
-                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-              </span>
-            </button>
-
-            {showHistoryLog && (
-              <div className="mt-2 max-h-72 space-y-2.5 overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white p-3 text-xs">
-                {approvalHistoryList.length > 0 && (
-                  <div>
-                    <h2 className="font-extrabold text-slate-900">📜 歷次整日核定紀錄</h2>
-                    <ul className="mt-1 space-y-1.5">
-                      {approvalHistoryList.map((h) => (
-                        <li key={`ap-v${h.version}-${h.approvedAt}`} className="rounded-lg bg-slate-50 p-2">
-                          <div className="font-bold text-slate-900">
-                            第 {h.version} 版｜{dayjs(h.approvedAt).format('MM/DD HH:mm')}｜最後審核人：{h.approvedByName}｜共{' '}
-                            {h.itemCount} 項
-                          </div>
-                          {h.resolvedChangesSummary.length > 0 && (
-                            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-600">
-                              {h.resolvedChangesSummary.map((line, idx) => (
-                                <li key={idx}>{line}</li>
-                              ))}
-                            </ul>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {allDepartureNotices.length > 0 && (
-                  <div>
-                    <h2 className="font-extrabold text-slate-900">📤 本日移出紀錄</h2>
-                    <ul className="mt-1 space-y-1">
-                      {allDepartureNotices.map((dep) => (
-                        <li
-                          key={dep.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-slate-700"
-                        >
-                          <span className="min-w-0 flex-1 break-words">
-                            <span className="font-mono font-bold text-slate-900">
-                              {dayjs(dep.movedAt).format('MM/DD HH:mm')}
-                            </span>
-                            {' — '}
-                            <strong>
-                              {KIND_META[dep.kind].icon} {dep.timeLabel} {dep.title}
-                            </strong>{' '}
-                            <span className="inline-flex items-center gap-0.5 text-emerald-800">
-                              <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                              移至 {dayjs(dep.toDate).format('YYYY/MM/DD（dd）')}
-                            </span>
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => onChangeDate(dep.toDate)}
-                            className="inline-flex min-h-[32px] shrink-0 items-center rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 text-xs font-extrabold text-indigo-950 hover:bg-indigo-100"
-                          >
-                            前往 {dayjs(dep.toDate).format('MM/DD')}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {itemHistoricalChanges.length > 0 && (
-                  <div>
-                    <h2 className="font-extrabold text-slate-900">🕓 項目修改歷程</h2>
-                    <ul className="mt-1 space-y-1">
-                      {itemHistoricalChanges.map((entry) => (
-                        <li key={entry.key} className="break-words rounded-lg bg-slate-50 px-2.5 py-1.5 text-slate-700">
-                          <span className="font-mono font-bold text-slate-900">
-                            {dayjs(entry.rec.at).format('MM/DD HH:mm')}
-                          </span>
-                          {' — '}
-                          <strong>
-                            {entry.timeLabel} {entry.title}
-                          </strong>
-                          ：{entry.rec.label}
-                          {entry.rec.detail ? `（${entry.rec.detail}）` : ''}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
               </div>
-            )}
-          </div>
-        )}
-      </section>
 
-      </details>
-      {/* 篩選與操作列 */}
-      <section className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-card print:hidden">
-        <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="類型篩選">
-          {filterBtns.map((b) => (
-            <button
-              key={b.id}
-              type="button"
-              aria-pressed={kindFilter === b.id}
-              onClick={() => setKindFilter(b.id)}
-              className={`min-h-[44px] rounded-xl px-2 text-sm font-bold ${
-                kindFilter === b.id ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              {b.label}
-            </button>
-          ))}
-        </div>
-        <search>
-          <div className="relative">
-            <label htmlFor="board-search" className="visually-hidden">
-              搜尋
-            </label>
-            <Search
-              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-              aria-hidden="true"
-            />
-            <input
-              id="board-search"
-              type="search"
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              placeholder="搜尋人名、車號、地點…"
-              autoCorrect="off"
-              spellCheck={false}
-              className="min-h-[44px] w-full rounded-xl border border-slate-400 bg-slate-50 pl-10 pr-3 text-base focus:bg-white"
-            />
-          </div>
-        </search>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <button
-            type="button"
-            onClick={openBatchFavorites}
-            className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border-2 border-amber-400 bg-amber-50 px-3 text-sm font-extrabold text-amber-950 hover:bg-amber-100"
-          >
-            <Star className="h-4 w-4 text-amber-600" aria-hidden="true" />
-            從常用行程多選上表
-          </button>
-          <button
-            type="button"
-            onClick={() => setPasteOpen(true)}
-            className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-sky-400 bg-sky-50 px-3 text-sm font-extrabold text-sky-900 hover:bg-sky-100"
-          >
-            <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
-            貼上別人整理好的會議／行程訊息
-          </button>
-        </div>
-        {displayItems.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <p className="min-w-0 flex-1 text-xs text-slate-500">
-              {deleteSelectMode
-                ? '點選卡片左側勾選框或標題即可多選；刪除前會連續確認 2 次，刪後也可按「回復刪除」復原。'
-                : dragEnabled
-                  ? '按住左側 ⋮⋮ 拖曳可調順序或跨時段，也可點「展開」直接點選移到時段（按存檔生效）。'
-                  : '篩選或搜尋中無法拖曳，請切回「全部」並清除搜尋。'}
-            </p>
-            <div className="flex flex-wrap items-center gap-1.5">
+              {rosterEntries.length > 0 && (
+                <div className="ops-roster-mini">
+                  {rosterEntries.slice(0, 4).map((r) => (
+                    <div key={r.label} className="ops-roster-cell">
+                      <span>{r.label}</span>
+                      <b>{r.value}</b>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-1.5">
+                {approvalView.state !== 'approved' && (
+                  <button
+                    type="button"
+                    className="ops-btn-primary flex-1 !min-h-[38px] !text-xs"
+                    disabled={!dailyDoc || dailyDoc.date !== selectedDate}
+                    onClick={handleRequestApprove}
+                  >
+                    <Lock size={13} aria-hidden="true" />
+                    {approvalView.state === 'renew' ? '重新核定' : '核定本日'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ops-meta-cta flex-1"
+                  onClick={() => setSheet('history')}
+                >
+                  <History size={13} aria-hidden="true" />
+                  核定與歷程
+                </button>
+              </div>
+            </section>
+
+            {/* Search / Density / Filter Chips */}
+            <div className="ops-toolbar">
+              <div className="ops-search-row">
+                <label className="ops-search-field">
+                  <Search size={15} strokeWidth={2.2} aria-hidden="true" />
+                  <input
+                    id="board-search"
+                    type="search"
+                    value={keyword}
+                    onChange={(e) => setKeyword(e.target.value)}
+                    placeholder="搜尋標題、地點、車號、人員"
+                    autoCorrect="off"
+                    spellCheck={false}
+                  />
+                </label>
+                <div className="ops-density" role="group" aria-label="排版密度">
+                  <button type="button" aria-pressed={!roomy} onClick={() => setDensity(false)}>
+                    緊湊
+                  </button>
+                  <button type="button" aria-pressed={roomy} onClick={() => setDensity(true)}>
+                    舒展
+                  </button>
+                </div>
+              </div>
+
+              <div className="ops-filters" role="group" aria-label="類型篩選">
+                {filterBtns.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    aria-pressed={kindFilter === b.id}
+                    onClick={() => setKindFilter(b.id)}
+                    className="ops-chip"
+                  >
+                    {b.label}
+                    <span className="n">{b.count}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={Boolean(pending) || deleteSelectMode}
+                  onClick={() => setSheet('search')}
+                  className="ops-chip"
+                >
+                  <Search size={12} aria-hidden="true" />
+                  跨日
+                </button>
+              </div>
+            </div>
+
+            {/* Desktop Quick Actions */}
+            <div className="ops-quick-grid" aria-label="常用操作">
+              <button type="button" className="ops-quick-btn" onClick={() => setSheet('line')}>
+                <FileText size={15} aria-hidden="true" />
+                LINE 預覽與輸出
+              </button>
+              <button type="button" className="ops-quick-btn" onClick={openCopy}>
+                <History size={15} aria-hidden="true" />
+                從其他日期複製
+              </button>
+              <button type="button" className="ops-quick-btn" onClick={() => setPasteOpen(true)}>
+                <ClipboardPaste size={15} aria-hidden="true" />
+                貼上整理好的訊息
+              </button>
+              <button type="button" className="ops-quick-btn" onClick={openBatchFavorites}>
+                <Star size={15} aria-hidden="true" />
+                從常用行程多選
+              </button>
               <button
                 type="button"
-                onClick={toggleExpandAll}
-                aria-expanded={allExpanded}
-                className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-extrabold text-slate-700 hover:bg-slate-100"
+                className="ops-quick-btn"
+                disabled={Boolean(pending) || isFilteredView || deleteSelectMode || displayItems.length === 0}
+                onClick={() => setReorder((v) => !v)}
               >
-                {allExpanded ? (
-                  <>
-                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                    全部收合
-                  </>
-                ) : (
-                  <>
-                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                    全部展開
-                  </>
-                )}
+                <ArrowUpDown size={15} aria-hidden="true" />
+                {reorder ? '結束調整順序' : '調整行程順序'}
               </button>
               {(activeItems.length > 0 || deleteSelectMode) && (
                 <button
                   type="button"
+                  className="ops-quick-btn"
                   onClick={toggleDeleteMode}
-                  aria-pressed={deleteSelectMode}
-                  className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border px-3 text-xs font-extrabold transition ${
-                    deleteSelectMode
-                      ? 'border-red-600 bg-red-600 text-white hover:bg-red-700'
-                      : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-                  }`}
                 >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  {deleteSelectMode ? '結束刪除模式' : '刪除行程／多選刪除'}
+                  <Trash2 size={15} aria-hidden="true" />
+                  {deleteSelectMode ? '結束刪除模式' : '多選刪除'}
+                </button>
+              )}
+              {displayItems.length > 0 && (
+                <button type="button" className="ops-quick-btn" onClick={toggleExpandAll}>
+                  {allExpanded ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
+                  {allExpanded ? '全部收合' : '全部展開'}
                 </button>
               )}
             </div>
-          </div>
+          </aside>
         )}
-      </section>
 
-      </div>
-      {isFilteredView && <button className="ops-order print:hidden" onClick={() => { setKindFilter('all'); setKeyword(''); }}>清除日表篩選</button>}
-      {reorder && !pending && <button className="ops-order print:hidden" onClick={() => setReorder(false)}>結束排序</button>}
-      {/* 置頂工具列：刪除後的回復列（迴車鍵／回復鍵）＋多選刪除列（共用單一 sticky 容器避免疊蓋） */}
-      {(latestUndo || (deleteSelectMode && activeItems.length > 0)) && (
-        <div className="sticky top-[3.6rem] z-20 space-y-2 print:hidden">
-          {latestUndo && (
-            <div
-              role="region"
-              aria-label="回復剛刪除行程"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 text-amber-950 shadow-card"
-            >
-              <p className="min-w-0 flex-1 text-sm font-extrabold">
-                ↩ 已刪除 {dayjs(latestUndo.date).format('MM/DD')} 工管表 {latestUndo.items.length} 筆行程（{latestUndo.label}）
-                {undoBatches.length > 1 && (
-                  <span className="ml-1 text-xs font-bold text-amber-800">（可連續回復 {undoBatches.length} 步）</span>
+        <div className="ops-main">
+          {week ? (
+            <ScheduleRange key={selectedDate} date={selectedDate} onJump={jump} />
+          ) : (
+            <>
+              {(isFilteredView || reorder) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">
+                  {isFilteredView ? (
+                    <button
+                      type="button"
+                      className="ops-act"
+                      onClick={() => {
+                        setKindFilter('all');
+                        setKeyword('');
+                      }}
+                    >
+                      <X size={14} aria-hidden="true" />
+                      清除日表篩選
+                    </button>
+                  ) : (
+                    <span className="text-xs font-bold text-[var(--o-muted)]">
+                      拖曳左側把手調整順序，完成後按下方「存檔」
+                    </span>
+                  )}
+                  {reorder && !pending && (
+                    <button type="button" className="ops-act" onClick={() => setReorder(false)}>
+                      結束排序
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* 置頂工具列：刪除後的回復列＋多選刪除列 */}
+              {(latestUndo || (deleteSelectMode && activeItems.length > 0)) && (
+                <div className="sticky top-[3.6rem] z-20 space-y-2 print:hidden">
+                  {latestUndo && (
+                    <div
+                      role="region"
+                      aria-label="回復剛刪除行程"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400 bg-amber-50 p-3 text-amber-950 shadow-sm"
+                    >
+                      <p className="min-w-0 flex-1 text-sm font-extrabold">
+                        已刪除 {dayjs(latestUndo.date).format('MM/DD')} 工管表 {latestUndo.items.length} 筆行程（{latestUndo.label}）
+                        {undoBatches.length > 1 && (
+                          <span className="ml-1 text-xs font-bold text-amber-800">（可連續回復 {undoBatches.length} 步）</span>
+                        )}
+                      </p>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={restoringUndo}
+                          onClick={() => void handleUndoScheduleDelete()}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-sm font-extrabold text-white hover:bg-slate-800 disabled:opacity-50"
+                        >
+                          <Undo2 className="h-4 w-4" aria-hidden="true" />
+                          {restoringUndo ? '回復中…' : `回復刪除（${latestUndo.items.length}）`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => dismissDeletedScheduleBatch(latestUndo.id)}
+                          aria-label="關閉回復提示"
+                          className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+                        >
+                          <X className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {deleteSelectMode && activeItems.length > 0 && (
+                    <div
+                      role="region"
+                      aria-label="多選刪除工具列"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 p-2.5 shadow-sm"
+                    >
+                      <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 text-sm font-extrabold text-rose-950">
+                        <input
+                          ref={selectAllDeleteRef}
+                          type="checkbox"
+                          checked={allVisibleSelected}
+                          onChange={toggleSelectAllVisible}
+                          disabled={deletableVisibleItems.length === 0}
+                          className="h-5 w-5 cursor-pointer accent-rose-600 disabled:cursor-not-allowed disabled:opacity-50"
+                        />
+                        <span>
+                          {isFilteredView ? '全選篩選項目' : '全選本日行程'}（{selectedItemsForDelete.length}／{activeItems.length}）
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={exitDeleteMode}
+                          className="inline-flex min-h-[40px] items-center rounded-xl border border-rose-200 bg-white px-3 text-sm font-bold text-rose-900 hover:bg-rose-100"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedItemsForDelete.length === 0}
+                          onClick={() => openDeleteConfirm(selectedItemsForDelete)}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 text-sm font-extrabold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          刪除（{selectedItemsForDelete.length}）
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Flight-Strip Timetable Bands */}
+              <section aria-label="當日行程（依時間排序）" className="space-y-3">
+                {dragEnabled ? (
+                  <ReorderList
+                    tokens={tokens}
+                    itemLabel={(id) => itemById.get(id)?.title || ''}
+                    onMove={handleMove}
+                    renderAnchor={(sec, { isDragging, isDropTarget, count }) => (
+                      <div className="space-y-1.5">
+                        <h2
+                          className={`ops-sec-head rounded-xl border ${
+                            isDropTarget
+                              ? 'border-[var(--o-signal)] bg-[var(--o-signal-soft)] text-[var(--o-signal-ink)]'
+                              : 'border-[var(--o-line)]'
+                          }`}
+                        >
+                          <span>{SECTION_META[sec].label}</span>
+                          <span className="ops-sec-head-count">
+                            {isDropTarget ? '放開移到這裡' : `${count} 筆`}
+                          </span>
+                        </h2>
+                        {count === 0 && (
+                          <div
+                            className={`flex items-center justify-center rounded-xl border border-dashed px-3 text-center text-xs font-bold transition print:hidden ${
+                              isDropTarget
+                                ? 'min-h-[60px] border-[var(--o-signal)] bg-[var(--o-signal-soft)] text-[var(--o-signal-ink)]'
+                                : isDragging
+                                  ? 'min-h-[52px] border-[var(--o-signal)]/50 bg-[var(--o-signal-soft)]/50 text-[var(--o-signal-ink)]'
+                                  : 'min-h-[42px] border-[var(--o-line)] text-[var(--o-muted)]'
+                            }`}
+                          >
+                            {isDropTarget
+                              ? `放開即可移到「${SECTION_META[sec].label}」`
+                              : isDragging
+                                ? `拖曳到這裡放入「${SECTION_META[sec].label}」`
+                                : '此時段無行程'}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    renderItem={(id, handle) => {
+                      const it = itemById.get(id);
+                      if (!it) return null;
+                      const tokenIdx = tokens.findIndex((t) => t.kind === 'item' && t.id === id);
+                      const moved = pending?.moved.includes(id);
+                      const slot = slotOf(id);
+                      const curSec = sectionOfInTokens(id);
+                      const postTag = approvalView.itemTags[it.id];
+                      const isHighlighted = isItemHighlightedOnWeb(it, docForExport, postTag);
+                      return (
+                        <div className="ops-reorder-card">
+                          <UnifiedCard
+                            item={it}
+                            includePhone={includePhone}
+                            expanded={expandedIds.has(id)}
+                            onToggleExpand={() => toggleExpand(id)}
+                            handle={handle}
+                            currentSection={curSec}
+                            onMoveToSection={(sec) => handleMoveToSection(id, sec)}
+                            onStepOrder={(dir) => handleStepOrder(id, dir)}
+                            canMoveUp={tokenIdx > 1}
+                            canMoveDown={tokenIdx < tokens.length - 1}
+                            postApprovalTag={postTag}
+                            postApprovalChangeNote={approvalView.itemChangeNotes[it.id]}
+                            highlighted={isHighlighted}
+                            activeChange={it.lastChange}
+                            onRestoreCancelled={handleRestoreCancelled}
+                            pendingTime={
+                              moved
+                                ? {
+                                    startTime: slot.startTime,
+                                    isTBD: slot.isTBD,
+                                    originalLabel: toUnified(it).timeLabel,
+                                    onChange: (next) => updatePendingTime(id, next),
+                                  }
+                                : undefined
+                            }
+                            onEdit={(x) => {
+                              setEditorTitle(kindOf(x) === 'meeting' ? '編輯會議' : '編輯行程');
+                              setEditing(x);
+                            }}
+                            onDelete={handleDelete}
+                            onSaveFavorite={handleSaveFavorite}
+                          />
+                        </div>
+                      );
+                    }}
+                  />
+                ) : sections.length === 0 ? (
+                  <div className="ops-empty">
+                    <div className="ops-empty-ico" aria-hidden="true">
+                      <CalendarDays size={22} strokeWidth={2} />
+                    </div>
+                    <h3>{displayItems.length > 0 ? '沒有符合條件的行程' : '本日尚無行程'}</h3>
+                    <p>
+                      {displayItems.length > 0
+                        ? '清除關鍵字或切換回「全部」檢視所有項目。'
+                        : '可直接帶入前一日或過去 30 天內的任一日期行程，保留目標既有項目且不帶核定狀態。'}
+                    </p>
+                    {displayItems.length === 0 && (
+                      <div className="mt-1 flex flex-wrap justify-center gap-2 print:hidden">
+                        <button type="button" onClick={openCopy} className="ops-btn-primary">
+                          從其他日期複製
+                        </button>
+                        <button type="button" onClick={openNew} className="ops-btn-sec">
+                          新增行程
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  sections.map(({ sec, list }) => (
+                    <section key={sec} className="ops-section">
+                      <h2 className="ops-sec-head is-sticky">
+                        <span>{SECTION_META[sec].label}</span>
+                        <span className="ops-sec-head-count">{list.length} 筆</span>
+                      </h2>
+                      {list.map((it) => {
+                        const postTag = approvalView.itemTags[it.id];
+                        const isHighlighted = isItemHighlightedOnWeb(it, docForExport, postTag);
+                        return (
+                          <UnifiedCard
+                            key={it.id}
+                            item={it}
+                            includePhone={includePhone}
+                            expanded={expandedIds.has(it.id)}
+                            onToggleExpand={() => toggleExpand(it.id)}
+                            selectMode={deleteSelectMode}
+                            selected={selectedDeleteIds.has(it.id)}
+                            onToggleSelect={() => toggleDeleteSelect(it.id)}
+                            postApprovalTag={postTag}
+                            postApprovalChangeNote={approvalView.itemChangeNotes[it.id]}
+                            highlighted={isHighlighted}
+                            activeChange={it.lastChange}
+                            onRestoreCancelled={handleRestoreCancelled}
+                            onEdit={(x) => {
+                              setEditorTitle(kindOf(x) === 'meeting' ? '編輯會議' : '編輯行程');
+                              setEditing(x);
+                            }}
+                            onDelete={handleDelete}
+                            onSaveFavorite={handleSaveFavorite}
+                          />
+                        );
+                      })}
+                    </section>
+                  ))
                 )}
-              </p>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={restoringUndo}
-                  onClick={() => void handleUndoScheduleDelete()}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-sm font-extrabold text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  <Undo2 className="h-4 w-4" aria-hidden="true" />
-                  {restoringUndo ? '回復中…' : `回復刪除（${latestUndo.items.length} 筆）`}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => dismissDeletedScheduleBatch(latestUndo.id)}
-                  aria-label="關閉回復提示"
-                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
-                >
-                  <X className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          )}
+              </section>
 
-          {deleteSelectMode && activeItems.length > 0 && (
-            <div
-              role="region"
-              aria-label="多選刪除工具列"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-red-300 bg-red-50 p-2.5 shadow-card"
-            >
-              <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-extrabold text-red-950">
-                <input
-                  ref={selectAllDeleteRef}
-                  type="checkbox"
-                  checked={allVisibleSelected}
-                  onChange={toggleSelectAllVisible}
-                  disabled={deletableVisibleItems.length === 0}
-                  className="h-5 w-5 cursor-pointer accent-red-600 disabled:cursor-not-allowed disabled:opacity-50"
-                />
-                <span>
-                  {kindFilter !== 'all' || keyword.trim() ? '全選目前篩選行程' : '全選本日行程'}（已勾選{' '}
-                  <strong className="text-red-700">{selectedItemsForDelete.length}</strong>／{activeItems.length} 筆）
-                </span>
-              </label>
+              {/* 留職編組：折疊於日表下方，隨時可貼上／編輯／複製／回復 */}
+              <RosterPanel doc={docForExport} onSave={saveDailyScheduleDoc} />
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom Thumb Dock (Mobile sticky; Desktop compact bar) */}
+      {!pending && !deleteSelectMode && (
+        <div className="ops-dock print:hidden" role="toolbar" aria-label="工管表主要操作">
+          {week ? (
+            <>
+              <span className="ops-dock-status">點任一行程返回日表並展開</span>
+              <button type="button" className="ops-dock-btn grow" onClick={() => setWeek(false)}>
+                返回日表
+              </button>
+              <button type="button" className="ops-dock-btn add-cta" onClick={() => setSheet('add')}>
+                <Plus size={15} strokeWidth={2.6} aria-hidden="true" />
+                新增
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="ops-dock-status">
+                {approvalView.state === 'renew'
+                  ? `RENEW 異動中（${renewSummaryParts.join('、') || '順序異動'}）`
+                  : approvalView.state === 'approved'
+                    ? '當下版本已核定'
+                    : '待核定草稿'}
+              </span>
+              {approvalView.state !== 'approved' && (
+                <button
+                  type="button"
+                  className="ops-dock-btn"
+                  disabled={!dailyDoc || dailyDoc.date !== selectedDate}
+                  onClick={handleRequestApprove}
+                >
+                  {approvalView.state === 'renew' ? '重核' : '核定'}
+                </button>
+              )}
               <button
                 type="button"
-                disabled={selectedItemsForDelete.length === 0}
-                onClick={() => openDeleteConfirm(selectedItemsForDelete)}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-red-600 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-45"
+                className="ops-dock-btn line-cta grow"
+                disabled={!dailyDoc || dailyDoc.date !== selectedDate}
+                onClick={handleCopyAll}
               >
-                <Trash2 className="h-4 w-4" aria-hidden="true" />
-                刪除所選（{selectedItemsForDelete.length} 筆）
+                <Copy size={14} strokeWidth={2.2} aria-hidden="true" />
+                複製 LINE
               </button>
-            </div>
+              <button
+                type="button"
+                className="ops-dock-btn"
+                aria-label="更多操作"
+                onClick={() => setSheet('more')}
+              >
+                <SlidersHorizontal size={14} aria-hidden="true" />
+                更多
+              </button>
+              <button type="button" className="ops-dock-btn add-cta" onClick={() => setSheet('add')}>
+                <Plus size={15} strokeWidth={2.6} aria-hidden="true" />
+                新增
+              </button>
+            </>
           )}
         </div>
       )}
 
-      {/* 依時間自動排序、分段排版 */}
-      <section aria-label="當日行程（依時間排序）" className="space-y-4">
-        {dragEnabled ? (
-          <ReorderList
-            tokens={tokens}
-            itemLabel={(id) => itemById.get(id)?.title || ''}
-            onMove={handleMove}
-            renderAnchor={(sec, { isDragging, isDropTarget, count }) => (
-              <div className="space-y-1.5">
-                <h2
-                  className={`flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-sm font-extrabold transition ${
-                    isDropTarget
-                      ? 'bg-emerald-100 text-emerald-950 ring-2 ring-emerald-500'
-                      : 'text-slate-700'
-                  }`}
-                >
-                  <span className="flex items-center gap-2">
-                    <span
-                      className={`rounded-lg px-2.5 py-0.5 text-white ${
-                        isDropTarget ? 'bg-emerald-700' : 'bg-slate-800'
-                      }`}
-                    >
-                      {SECTION_META[sec].label}
-                    </span>
-                    <span className={isDropTarget ? 'text-emerald-900' : 'text-slate-500'}>
-                      {count > 0 ? `${count} 項` : '0 項'}
-                    </span>
-                  </span>
-                  {isDropTarget && (
-                    <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-xs font-extrabold text-white print:hidden">
-                      放開移到這裡
-                    </span>
-                  )}
-                </h2>
-                {count === 0 && (
-                  <div
-                    className={`flex items-center justify-center rounded-xl border-2 border-dashed px-3 text-center text-xs font-bold transition print:hidden ${
-                      isDropTarget
-                        ? 'min-h-[64px] border-emerald-500 bg-emerald-50 text-emerald-900 ring-2 ring-emerald-200'
-                        : isDragging
-                          ? 'min-h-[56px] border-emerald-300 bg-emerald-50/40 text-emerald-700'
-                          : 'min-h-[44px] border-slate-300 bg-slate-50/70 text-slate-400'
-                    }`}
-                  >
-                    {isDropTarget
-                      ? `放開即可移到「${SECTION_META[sec].label}」`
-                      : isDragging
-                        ? `拖曳到這裡放入「${SECTION_META[sec].label}」`
-                        : '此時段目前無行程（可拖曳或點選「移到時段」放進來）'}
-                  </div>
-                )}
-              </div>
-            )}
-            renderItem={(id, handle) => {
-              const it = itemById.get(id);
-              if (!it) return null;
-              const tokenIdx = tokens.findIndex((t) => t.kind === 'item' && t.id === id);
-              const moved = pending?.moved.includes(id);
-              const slot = slotOf(id);
-              const curSec = sectionOfInTokens(id);
-              const postTag = approvalView.itemTags[it.id];
-              const isHighlighted = isItemHighlightedOnWeb(it, docForExport, postTag);
-              return (
-                <UnifiedCard
-                  item={it}
-                  includePhone={includePhone}
-                  expanded={expandedIds.has(id)}
-                  onToggleExpand={() => toggleExpand(id)}
-                  handle={handle}
-                  currentSection={curSec}
-                  onMoveToSection={(sec) => handleMoveToSection(id, sec)}
-                  onStepOrder={(dir) => handleStepOrder(id, dir)}
-                  canMoveUp={tokenIdx > 1}
-                  canMoveDown={tokenIdx < tokens.length - 1}
-                  postApprovalTag={postTag}
-                  postApprovalChangeNote={approvalView.itemChangeNotes[it.id]}
-                  highlighted={isHighlighted}
-                  activeChange={it.lastChange}
-                  onRestoreCancelled={handleRestoreCancelled}
-                  pendingTime={
-                    moved
-                      ? {
-                          startTime: slot.startTime,
-                          isTBD: slot.isTBD,
-                          originalLabel: toUnified(it).timeLabel,
-                          onChange: (next) => updatePendingTime(id, next),
-                        }
-                      : undefined
-                  }
-                  onEdit={(x) => {
-                    setEditorTitle(kindOf(x) === 'meeting' ? '✏️ 編輯會議' : '✏️ 編輯行程');
-                    setEditing(x);
-                  }}
-                  onDelete={handleDelete}
-                  onSaveFavorite={handleSaveFavorite}
-                />
-              );
-            }}
-          />
-        ) : sections.length === 0 ? (
-          <div className="space-y-2 rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center">
-            <p className="text-base font-bold text-slate-600">
-              {displayItems.length > 0 ? '沒有符合篩選條件的行程' : '這一天還沒有行程'}
-            </p>
-            {displayItems.length === 0 && (
-              <button
-                type="button"
-                onClick={openCopy}
-                className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-emerald-700 px-4 text-base font-bold text-white hover:bg-emerald-800 print:hidden"
-              >
-                <Copy className="h-5 w-5" aria-hidden="true" />
-                從其他日期複製
-              </button>
-            )}
-          </div>
-        ) : (
-          sections.map(({ sec, list }) => (
-            <div key={sec} className="space-y-2">
-              <h2 className="sticky top-[3.6rem] z-10 flex items-center gap-2 bg-slate-50/95 py-1.5 text-sm font-extrabold text-slate-700 backdrop-blur print:static">
-                <span className="rounded-lg bg-slate-800 px-2.5 py-0.5 text-white">{SECTION_META[sec].label}</span>
-                <span className="text-slate-500">{list.length} 項</span>
-              </h2>
-              {list.map((it) => {
-                const postTag = approvalView.itemTags[it.id];
-                const isHighlighted = isItemHighlightedOnWeb(it, docForExport, postTag);
-                return (
-                  <UnifiedCard
-                    key={it.id}
-                    item={it}
-                    includePhone={includePhone}
-                    simple={!deleteSelectMode}
-                    expanded={expandedIds.has(it.id)}
-                    onToggleExpand={() => toggleExpand(it.id)}
-                    selectMode={deleteSelectMode}
-                    selected={selectedDeleteIds.has(it.id)}
-                    onToggleSelect={() => toggleDeleteSelect(it.id)}
-                    postApprovalTag={postTag}
-                    postApprovalChangeNote={approvalView.itemChangeNotes[it.id]}
-                    highlighted={isHighlighted}
-                    activeChange={it.lastChange}
-                    onRestoreCancelled={handleRestoreCancelled}
-                    onEdit={(x) => {
-                      setEditorTitle(kindOf(x) === 'meeting' ? '✏️ 編輯會議' : '✏️ 編輯行程');
-                      setEditing(x);
-                    }}
-                    onDelete={handleDelete}
-                    onSaveFavorite={handleSaveFavorite}
-                  />
-                );
-              })}
-            </div>
-          ))
-        )}
-      </section>
-
-      {/* 留職編組：貼上訊息 → 自動整理 → 一鍵複製／看全文 */}
-      <RosterPanel doc={docForExport} onSave={saveDailyScheduleDoc} />
-      </div>
-
+      {/* Drag Reorder Save Bar */}
       {pending ? (
-        /* 拖曳後的存檔列 */
         <div
           role="region"
           aria-label="拖曳調整存檔"
-          className="fixed inset-x-3 bottom-[5.25rem] z-30 mx-auto flex max-w-xl flex-wrap items-center justify-between gap-2 rounded-2xl bg-amber-300 p-2.5 pl-4 text-amber-950 shadow-elevated md:bottom-6 print:hidden"
+          className="fixed inset-x-3 bottom-[1rem] z-30 mx-auto flex max-w-xl flex-wrap items-center justify-between gap-2 rounded-2xl bg-amber-300 p-2.5 pl-4 text-amber-950 shadow-elevated md:bottom-6 print:hidden"
         >
           <span className="text-sm font-extrabold">順序已調整（{pending.moved.length} 筆）尚未存檔</span>
           <span className="flex gap-2">
             <button
               type="button"
               onClick={() => setPending(null)}
-              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-white/70 px-3 text-sm font-bold"
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-white/75 px-3 text-sm font-bold"
             >
               <Undo2 className="h-4 w-4" aria-hidden="true" />
               復原
@@ -1709,11 +1567,387 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         </div>
       ) : null}
 
-      {/* 操作結果提示（捲到下方也看得到；語音由上方 status 播報） */}
+      {/* Unified Bottom Sheet Dialogs */}
+      <ModalDialog
+        open={Boolean(sheet)}
+        onClose={() => setSheet(null)}
+        maxWidthClass="ops-sheet w-full max-w-lg"
+        title={
+          sheet === 'search'
+            ? '跨日搜尋行程'
+            : sheet === 'pick'
+              ? '套用常用行程'
+              : sheet === 'line'
+                ? 'LINE 全文預覽與輸出'
+                : sheet === 'history'
+                  ? '核定詳情與異動歷程'
+                  : sheet === 'more'
+                    ? '更多操作'
+                    : '新增'
+        }
+      >
+        {sheet === 'search' && <ScheduleRange date={selectedDate} search onJump={jump} />}
+
+        {sheet === 'add' && (
+          <div className="ops-menu">
+            <button type="button" onClick={() => { setSheet(null); openNew(); }}>
+              新增行程<small>預設 {selectedDate}（表單內可改日期）</small>
+            </button>
+            <button type="button" onClick={openCopy}>
+              從其他日期複製<small>複製到 {selectedDate}（支援前 30 天與任意日期）</small>
+            </button>
+            <button type="button" onClick={() => setSheet('pick')}>
+              套用常用行程<small>帶入表單後可修改</small>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSheet(null);
+                setTemplateOnly(true);
+                setEditorTitle('新增常用行程');
+                setEditing(createBlankUnifiedItem(selectedDate));
+              }}
+            >
+              新增常用行程<small>只存為範本，不加入當日</small>
+            </button>
+          </div>
+        )}
+
+        {sheet === 'pick' && (
+          <div className="ops-menu">
+            {templates.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => {
+                  setSheet(null);
+                  setEditorTitle('新增行程／會議');
+                  setEditing(templateToScheduledItem(tpl, selectedDate, nextSortOrder(items), Date.now()));
+                }}
+              >
+                {tpl.name}
+                <small>{[tpl.item.startTime || '待定', tpl.item.endTime].filter(Boolean).join('－')}</small>
+              </button>
+            ))}
+            {!templates.length && <p className="py-4 text-sm text-slate-500">尚無範本，請先新增常用行程。</p>}
+          </div>
+        )}
+
+        {sheet === 'line' && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 text-sm font-bold text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={includePhone}
+                  onChange={(e) => setIncludePhone(e.target.checked)}
+                  className="h-4 w-4 accent-emerald-700"
+                />
+                輸出包含承辦電話
+              </label>
+              <span className="font-mono text-xs text-slate-500">共 {exportItems.length} 項</span>
+            </div>
+            {pending && (
+              <p className="rounded-lg bg-amber-100 px-3 py-2 text-xs font-bold text-amber-950">
+                拖曳調整尚未存檔，目前預覽的是存檔前的順序。
+              </p>
+            )}
+            <pre className="max-h-80 overflow-y-auto overscroll-contain whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 p-3.5 font-sans text-sm leading-relaxed text-slate-900">
+              {fullText}
+            </pre>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void handleCopyAll();
+                  setSheet(null);
+                }}
+                className="col-span-2 inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[#0b7a63] px-4 text-sm font-extrabold text-white hover:bg-[#086350]"
+              >
+                <Copy className="h-4 w-4" aria-hidden="true" />
+                一鍵複製 LINE 全文
+              </button>
+              <button
+                type="button"
+                onClick={handleShare}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
+              >
+                <Share2 className="h-4 w-4" aria-hidden="true" />
+                分享
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSheet(null);
+                  window.setTimeout(() => window.print(), 120);
+                }}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
+              >
+                <Printer className="h-4 w-4" aria-hidden="true" />
+                列印／PDF
+              </button>
+              <button
+                type="button"
+                onClick={handleDownload}
+                className="col-span-2 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
+              >
+                <Download className="h-4 w-4" aria-hidden="true" />
+                下載文字檔（.txt）
+              </button>
+            </div>
+          </div>
+        )}
+
+        {sheet === 'more' && (
+          <div className="ops-menu">
+            <button type="button" onClick={() => setSheet('line')}>
+              LINE 全文預覽與輸出<small>含電話開關、分享、列印／PDF、下載文字檔</small>
+            </button>
+            <button type="button" onClick={openCopy}>
+              從其他日期複製<small>預設前一日，可選前 30 天或任意日期</small>
+            </button>
+            <button type="button" onClick={() => { setSheet(null); setPasteOpen(true); }}>
+              貼上整理好的訊息<small>自動解析會議與行程文字並排入當日</small>
+            </button>
+            <button type="button" onClick={() => { setSheet(null); openBatchFavorites(); }}>
+              從常用行程多選上表<small>批次勾選常用範本排入本日</small>
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(pending) || isFilteredView || deleteSelectMode || displayItems.length === 0}
+              onClick={() => {
+                setSheet(null);
+                setReorder((v) => !v);
+              }}
+            >
+              {reorder ? '結束調整順序' : '調整行程順序'}<small>拖曳把手或使用上下微調與跨時段移動</small>
+            </button>
+            {(activeItems.length > 0 || deleteSelectMode) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSheet(null);
+                  toggleDeleteMode();
+                }}
+              >
+                {deleteSelectMode ? '結束刪除模式' : '刪除行程／多選刪除'}<small>含二次確認與刪除後回復功能</small>
+              </button>
+            )}
+            {displayItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSheet(null);
+                  toggleExpandAll();
+                }}
+              >
+                {allExpanded ? '全部收合' : '全部展開'}<small>快速檢視或收折當日全部行程詳情</small>
+              </button>
+            )}
+            <button type="button" onClick={() => setSheet('history')}>
+              核定詳情與異動歷程<small>檢視歷次核定版本、移出紀錄與修改歷程</small>
+            </button>
+            <button type="button" disabled={Boolean(pending)} onClick={() => { setSheet(null); onNavigate('add'); }}>
+              完整新增頁<small>開啟完整表單進行多欄位填報</small>
+            </button>
+            <button type="button" disabled={Boolean(pending)} onClick={() => { setSheet(null); onNavigate('favorites'); }}>
+              管理常用行程<small>維護常用範本、人員、車輛與地點庫</small>
+            </button>
+          </div>
+        )}
+
+        {sheet === 'history' && (
+          <div className="space-y-3 text-sm text-slate-900">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+              {approvalView.state === 'approved' && approvalView.approval ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-extrabold text-white">
+                      <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                      已核定（第 {approvalView.approval.version} 版）
+                    </span>
+                    <span className="text-xs font-bold text-slate-700">
+                      審核人：{approvalView.approval.approvedByName}（
+                      {dayjs(approvalView.approval.approvedAt).format('YYYY/MM/DD HH:mm')}｜共 {approvalView.approval.itemCount} 項）
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    一般人仍可免登入增修刪除；一旦異動會切換為【RENEW】並反白標示。
+                  </p>
+                </>
+              ) : approvalView.state === 'renew' && approvalView.approval ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-slate-900 px-2.5 py-0.5 text-xs font-extrabold text-amber-300">
+                      <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                      RENEW 核定後異動
+                    </span>
+                    <span className="text-xs font-bold text-slate-700">
+                      {renewSummaryParts.join('、') || '順序異動'}（原審核人：{approvalView.approval.approvedByName}｜第 {approvalView.approval.version} 版）
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSheet(null);
+                      handleRequestApprove();
+                    }}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 text-xs font-extrabold text-amber-300"
+                  >
+                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                    重新核定並消除 RENEW
+                  </button>
+                </>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="inline-flex items-center rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-extrabold text-slate-800">
+                      尚未核定
+                    </span>
+                    <p className="mt-1 text-xs text-slate-600">目前共 {activeItems.length} 項，審核人可輸入密碼執行核定。</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSheet(null);
+                      handleRequestApprove();
+                    }}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0b7a63] px-4 text-xs font-extrabold text-white"
+                  >
+                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                    已核定
+                  </button>
+                </div>
+              )}
+
+              {authCtx.authenticated && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 text-xs">
+                  <span className="font-bold text-slate-700">
+                    已登入審核身分{authCtx.approverName ? `（${authCtx.approverName}）` : ''}
+                  </span>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSheet(null);
+                        setApproverModalMode('change_password');
+                      }}
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 font-bold text-slate-700"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                      修改密碼
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSignOutApprover()}
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 font-bold text-slate-700"
+                    >
+                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                      登出
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {hasAnyHistory ? (
+              <div className="space-y-3">
+                {approvalHistoryList.length > 0 && (
+                  <div>
+                    <h2 className="mb-1 text-xs font-extrabold text-slate-700">歷次整日核定紀錄</h2>
+                    <ul className="space-y-1.5 text-xs">
+                      {approvalHistoryList.map((h) => (
+                        <li key={`ap-v${h.version}-${h.approvedAt}`} className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                          <div className="font-bold text-slate-900">
+                            第 {h.version} 版｜{dayjs(h.approvedAt).format('MM/DD HH:mm')}｜{h.approvedByName}｜共 {h.itemCount} 項
+                          </div>
+                          {h.resolvedChangesSummary.length > 0 && (
+                            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-600">
+                              {h.resolvedChangesSummary.map((line, idx) => (
+                                <li key={idx}>{line}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {allDepartureNotices.length > 0 && (
+                  <div>
+                    <h2 className="mb-1 text-xs font-extrabold text-slate-700">本日移出紀錄</h2>
+                    <ul className="space-y-1 text-xs">
+                      {allDepartureNotices.map((dep) => (
+                        <li
+                          key={dep.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-slate-700"
+                        >
+                          <span className="min-w-0 flex-1 break-words">
+                            <span className="font-mono font-bold text-slate-900">{dayjs(dep.movedAt).format('MM/DD HH:mm')}</span>
+                            {' — '}
+                            <strong>{dep.timeLabel} {dep.title}</strong>{' '}
+                            <span className="inline-flex items-center gap-0.5 text-emerald-800">
+                              <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                              移至 {dayjs(dep.toDate).format('YYYY/MM/DD（dd）')}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSheet(null);
+                              onChangeDate(dep.toDate);
+                            }}
+                            className="inline-flex min-h-[32px] shrink-0 items-center rounded-lg border border-slate-300 bg-white px-2.5 font-bold text-slate-800"
+                          >
+                            前往 {dayjs(dep.toDate).format('MM/DD')}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {itemHistoricalChanges.length > 0 && (
+                  <div>
+                    <h2 className="mb-1 text-xs font-extrabold text-slate-700">項目修改歷程</h2>
+                    <button
+                      type="button"
+                      onClick={() => setShowHistoryLog((v) => !v)}
+                      aria-expanded={showHistoryLog}
+                      className="mb-1.5 inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700"
+                    >
+                      {showHistoryLog ? '收合' : `展開全部 ${itemHistoricalChanges.length} 筆`}
+                    </button>
+                    {showHistoryLog && (
+                      <ul className="max-h-56 space-y-1 overflow-y-auto text-xs">
+                        {itemHistoricalChanges.map((entry) => (
+                          <li key={entry.key} className="break-words rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-700">
+                            <span className="font-mono font-bold text-slate-900">
+                              {dayjs(entry.rec.at).format('MM/DD HH:mm')}
+                            </span>
+                            {' — '}
+                            <strong>{entry.timeLabel} {entry.title}</strong>：{entry.rec.label}
+                            {entry.rec.detail ? `（${entry.rec.detail}）` : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="text-center text-xs text-slate-500">本日尚無核定或修改紀錄。</p>
+            )}
+          </div>
+        )}
+      </ModalDialog>
+
+      {/* 操作結果提示 */}
       {exportMsg && (
         <div
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-x-3 bottom-[9.5rem] z-40 mx-auto max-w-md rounded-xl bg-slate-900/95 px-4 py-2.5 text-center text-sm font-bold text-white shadow-elevated md:bottom-24 print:hidden"
+          role="status"
+          className="ops-toast pointer-events-none fixed inset-x-3 bottom-[5.2rem] z-40 mx-auto max-w-md rounded-xl px-4 py-2.5 text-center text-sm font-bold shadow-elevated md:bottom-8 print:hidden"
         >
           {exportMsg}
         </div>
@@ -1819,7 +2053,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         currentBoardActiveItems={activeItems}
         onCopied={({ sourceDate, targetDate, count }) => {
           setWeek(false);
-          setMore(false);
+          setSheet(null);
           if (targetDate !== selectedDate) {
             applyDateChange(targetDate);
           }
