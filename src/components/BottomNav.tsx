@@ -18,45 +18,43 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab }) 
   }[] = [
     {
       id: 'board',
-      label: '📅 工管表',
+      label: '工管表',
       shortLabel: '工管表',
-      icon: <CalendarDays className="h-5 w-5" aria-hidden="true" />,
+      icon: <CalendarDays className="h-[18px] w-[18px]" aria-hidden="true" />,
     },
     {
       id: 'add',
-      label: '➕ 新增',
+      label: '新增行程',
       shortLabel: '新增',
-      icon: <PlusCircle className="h-5 w-5" aria-hidden="true" />,
+      icon: <PlusCircle className="h-[18px] w-[18px]" aria-hidden="true" />,
     },
     {
       id: 'favorites',
-      label: '⭐ 常用',
+      label: '常用儲存',
       shortLabel: '常用',
-      icon: <Star className="h-5 w-5" aria-hidden="true" />,
+      icon: <Star className="h-[18px] w-[18px]" aria-hidden="true" />,
     },
   ];
 
   return (
     <>
       {/* 頂部系統品牌列 */}
-      <header data-board={activeTab === 'board'} className="sticky top-0 z-30 border-b border-slate-800 bg-ops-900 text-white shadow-sm print:hidden">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2 sm:px-6">
+      <header data-board={activeTab === 'board'} className="ops-top-nav sticky top-0 z-30 print:hidden">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-3 py-2 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 font-mono text-sm font-bold tracking-tight text-white shadow-sm">
-              OPS
-            </div>
+            <img src="./favicon.svg" alt="" className="h-9 w-9 shrink-0 rounded-lg shadow-sm" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="truncate text-sm font-bold tracking-tight sm:text-base">
+              <div className="truncate text-sm font-extrabold tracking-wide text-white sm:text-[15px]">
                 每日工管表系統
               </div>
-              <div className="truncate text-xs text-slate-300">
-                時間自動排序・會議行程合一・一鍵輸出
+              <div className="ops-top-nav-sub truncate text-[11px]">
+                時刻軌排序・會議勤務合一・一鍵輸出
               </div>
             </div>
           </div>
 
           {/* 桌面版三大主分頁切換列 */}
-          <nav aria-label="桌面主選單" className="hidden items-center gap-1.5 md:flex">
+          <nav aria-label="桌面主選單" className="hidden items-center gap-1 rounded-xl bg-white/10 p-1 md:flex">
             {navItems.map((item) => {
               const active = activeTab === item.id;
               return (
@@ -66,10 +64,10 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab }) 
                   type="button"
                   onClick={() => onChangeTab(item.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`relative inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                  className={`relative inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 text-sm font-bold transition ${
                     active
-                      ? 'bg-emerald-600 text-white shadow-sm'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                      ? 'bg-white text-[#0e2233] shadow-sm'
+                      : 'text-[#b7c9d8] hover:bg-white/10 hover:text-white'
                   }`}
                 >
                   {item.icon}
@@ -88,8 +86,9 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab }) 
 
       {/* 手機底部固定三大主畫面導覽列 */}
       <nav
-        data-board={activeTab === 'board'} aria-label="行動主選單"
-        className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden print:hidden"
+        data-board={activeTab === 'board'}
+        aria-label="行動主選單"
+        className="ops-mobile-nav pb-safe fixed inset-x-0 bottom-0 z-30 backdrop-blur md:hidden print:hidden"
       >
         <div className="grid grid-cols-3 gap-1 px-2 pt-1.5">
           {navItems.map((item) => {
@@ -101,16 +100,14 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab }) 
                 type="button"
                 onClick={() => onChangeTab(item.id)}
                 aria-current={active ? 'page' : undefined}
-                className={`relative flex min-h-[48px] flex-col items-center justify-center rounded-xl px-2 py-1 text-xs font-bold transition ${
-                  active
-                    ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                className={`ops-mobile-nav-btn relative flex min-h-[48px] flex-col items-center justify-center rounded-xl px-2 py-1 text-xs font-bold transition ${
+                  active ? 'is-active' : ''
                 }`}
               >
                 <div className="relative flex items-center justify-center">
                   {item.icon}
                   {item.badge !== undefined && (
-                    <span className="absolute -right-3.5 -top-1.5 inline-flex min-w-[18px] items-center justify-center rounded-full bg-red-600 px-1 text-[11px] font-bold leading-4 text-white">
+                    <span className="absolute -right-3.5 -top-1.5 inline-flex min-w-[18px] items-center justify-center rounded-full bg-rose-600 px-1 text-[11px] font-bold leading-4 text-white">
                       {item.badge}
                     </span>
                   )}

@@ -8,8 +8,10 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  MapPin,
   Pencil,
   Phone,
+  Repeat,
   RotateCcw,
   Star,
   Trash2,
@@ -43,6 +45,7 @@ interface UnifiedCardProps {
   expanded?: boolean;
   onToggleExpand?: () => void;
   onEdit?: (item: ScheduleItem) => void;
+  onMoveOrExtend?: (item: ScheduleItem) => void;
   onDelete?: (item: ScheduleItem) => void | Promise<void>;
   onSaveFavorite?: (item: ScheduleItem) => void;
   /** 拖曳把手（放在最左側，折疊時同樣顯示，與右側展開鈕分開避免誤觸） */
@@ -81,26 +84,25 @@ const Row: React.FC<{ label: string; children: React.ReactNode; muted?: boolean 
   children,
   muted,
 }) => (
-  <div className="grid grid-cols-[5.5rem_1fr] gap-2 border-t border-slate-100 py-1.5 first:border-t-0">
-    <dt className="text-sm font-bold text-slate-500">{label}</dt>
-    <dd className={`min-w-0 break-words text-sm ${muted ? 'text-slate-400' : 'font-semibold text-slate-900'}`}>
-      {children}
-    </dd>
-  </div>
+  <>
+    <dt>{label}</dt>
+    <dd className={muted ? 'ops-muted-val' : undefined}>{children}</dd>
+  </>
 );
 
 /**
- * 統一格式行程卡：
- * - 預設折疊詳情，點選標題或右側「展開」可看完整內容與動作（編輯內含「移到其他日期」）
- * - 有異動的項目（修改、跨日移入、核定後【NEW】／【更新】／【取消】）在網頁採深色反白高亮標示並列出異動紀錄
+ * Flight-Strip 時刻軌行程條：
+ * - 左側固定等寬 tabular-nums 起訖時間欄（待定則以琥珀色精簡顯示）
+ * - 核定前保持清爽素面；核定後異動（NEW／更新／取消）採深海軍藍反白與左側語意色軌
+ * - 支援多選刪除勾選框、拖曳排序把手、用車暫定標記與展開式明細抽屜
  */
 export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   item,
   includePhone,
-  simple,
   expanded: controlledExpanded,
   onToggleExpand,
   onEdit,
+  onMoveOrExtend,
   onDelete,
   onSaveFavorite,
   handle,
@@ -132,18 +134,16 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   const isInverted = highlighted && !(selectMode && selected);
 
   const u = toUnified(item);
-  const roleBadges = roleBadgesOf(item);
-  const remark = stripScheduleEmojis(remarkOf(item)).trim();
+  const remark = remarkOf(item);
   const showStart = pendingTime ? pendingTime.startTime : u.startTime;
   const showTbd = pendingTime ? pendingTime.isTBD : !u.startTime && !u.endTime;
   const meta = KIND_META[u.kind];
   const [copied, setCopied] = useState(false);
-  const locText = stripScheduleEmojis(
-    formatLocationsSmart(u.locations, item.routeMode === 'route' ? ' → ' : '、')
-  ).trim();
+  const locText = stripScheduleEmojis(formatLocationsSmart(u.locations, item.routeMode === 'route' ? ' → ' : '、')).trim();
   const cleanTitleRaw = stripScheduleEmojis(item.title || '').trim();
   const displayTitle =
     stripDuplicateLeadingTime(cleanTitleRaw, showStart, u.endTime) || cleanTitleRaw || '（未填名稱）';
+  const roleBadges = roleBadgesOf(item);
 
   const compactTimeText = pendingTime
     ? pendingTime.isTBD || !pendingTime.startTime
@@ -154,6 +154,10 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
     : u.timeLabel === '時間待定'
       ? '待定'
       : u.timeLabel;
+
+  const isVehiclePending = u.needVehicle && (u.vehicleStatus === 'pending' || u.vehicles.length === 0);
+  const firstPlate = u.vehicles.find((v) => v.plate?.trim())?.plate?.trim() || '';
+  const vipList = (item.vips || []).filter(Boolean);
 
   const handleCopy = async () => {
     const ok = await copyText(
@@ -181,29 +185,12 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           ? [activeChange]
           : [];
 
-  const cardHighlightClass =
-    selectMode && selected
-      ? 'border-red-500 ring-2 ring-red-200 bg-white'
-      : pendingTime
-        ? 'border-amber-500 ring-2 ring-amber-200 bg-white'
-        : isInverted && effectiveTag === 'CANCELLED'
-          ? 'border-rose-500 ring-2 ring-rose-400/80 bg-slate-900'
-          : isInverted && effectiveTag === 'NEW'
-            ? 'border-emerald-400 ring-2 ring-emerald-400/80 bg-slate-900'
-            : isInverted && effectiveTag === 'UPDATED'
-              ? 'border-amber-400 ring-2 ring-amber-400/80 bg-slate-900'
-              : u.kind === 'meeting'
-                ? 'border-indigo-200 bg-white'
-                : 'border-slate-200 bg-white';
+  // Time rail display: stacked 4-digit start / end, or compact 待定 label
+  const startLabel = showTbd ? (compactTimeText.startsWith('待定') ? compactTimeText : '待定') : showStart || compactTimeText;
+  const endLabel = !showTbd && u.endTime && u.endTime !== showStart ? u.endTime : '';
 
-  const headerBgClass =
-    selectMode && selected
-      ? 'bg-red-50/80 text-slate-900'
-      : isInverted
-        ? 'bg-slate-900 text-white print:bg-white print:text-slate-900'
-        : u.kind === 'meeting'
-          ? 'bg-indigo-50/60 text-slate-900'
-          : 'bg-slate-50/70 text-slate-900';
+  const tagText =
+    effectiveTag === 'NEW' ? 'NEW' : effectiveTag === 'UPDATED' ? '更新' : effectiveTag === 'CANCELLED' ? '取消' : '';
 
   return (
     <article
@@ -211,156 +198,94 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
       data-highlighted={highlighted ? 'true' : undefined}
       data-inverted={isInverted ? 'true' : undefined}
       data-post-approval-tag={effectiveTag || undefined}
-      data-role-tiers={roleBadges.length ? roleBadges.map((b) => b.tier).join(',') : undefined}
-      aria-label={`${
-        effectiveTag === 'NEW'
-          ? '【NEW】'
-          : effectiveTag === 'UPDATED'
-            ? '【更新】'
-            : effectiveTag === 'CANCELLED'
-              ? '【取消】'
-              : ''
-      }${compactTimeText} ${displayTitle}${
-        roleBadges.length ? ` ${roleBadges.map((b) => b.label).join('、')}` : ''
-      }`}
-      className={`overflow-hidden rounded-2xl border shadow-card transition print:break-inside-avoid print:bg-white print:shadow-none ${cardHighlightClass}`}
+      data-selected={selectMode && selected ? 'true' : undefined}
+      data-pending-time={pendingTime ? 'true' : undefined}
+      aria-label={`${tagText ? `【${tagText}】` : ''}${compactTimeText} ${displayTitle}`}
+      className="ops-strip print:break-inside-avoid"
     >
-      {simple && <button type="button" className="ops-entry print:hidden" aria-expanded={isExpanded} aria-controls={detailsId} onClick={toggleExpand}>
-        <strong>{compactTimeText}</strong>
-        <span>
+      {/* Print-only crisp header */}
+      <div className="hidden border-b border-slate-200 px-3 py-1.5 text-slate-900 print:flex print:items-baseline print:gap-2">
+        <span className="font-mono text-sm font-bold">{compactTimeText}</span>
+        <span className="text-sm font-bold">
           {displayTitle}
-          {roleBadges.map((badge) => (
-            <em
-              key={badge.tier}
-              className={`ops-role-badge ${isInverted ? badge.invertedCls : badge.cls}`}
-            >
-              {badge.label}
+          {roleBadges.map((b) => (
+            <em key={b.tier} className={`ops-role-badge ${b.cls}`}>
+              {b.label}
             </em>
           ))}
-          <small className="ops-place">{locText || '未填地點'}</small>
         </span>
-        {effectiveTag && <b>{effectiveTag === 'NEW' ? 'NEW' : effectiveTag === 'UPDATED' ? '更新' : '取消'}</b>}
-        {isExpanded ? <ChevronUp size={16}/> : <ChevronDown size={16}/>}
-      </button>}
-      <div className={simple ? 'hidden print:block' : undefined}>
-      {/* 精簡標頭列：主頁預設不顯示「已修改」高亮與長篇修改歷程，點右側「展開」再查看詳情與修改歷程 */}
-      <div className={`flex items-center gap-2 px-2.5 py-2.5 sm:gap-3 sm:px-3.5 ${headerBgClass}`}>
-        {/* 最左側：已取消項目不提供多選刪除或拖曳；多選模式顯示 44x44 勾選框，一般模式顯示拖曳把手 */}
-        {isCancelled ? null : selectMode ? (
-          <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-white ring-1 ring-slate-300 hover:bg-red-50 print:hidden">
-            <input
-              type="checkbox"
-              checked={selected}
-              onChange={() => onToggleSelect?.()}
-              aria-label={`勾選刪除「${displayTitle}」`}
-              className="h-5 w-5 cursor-pointer accent-red-600"
-            />
-          </label>
-        ) : (
-          handle && <div className="shrink-0">{handle}</div>
-        )}
+        {tagText && <span className="text-xs font-extrabold">【{tagText}】</span>}
+      </div>
 
-        {/* 中央：時間與標題（一般模式下點選標題區即可展開查看／編輯；多選模式下點選快速勾選） */}
-        <div
-          onClick={
-            selectMode && !isCancelled
-              ? () => onToggleSelect?.()
-              : toggleExpand
-          }
-          className="min-w-0 flex-1 cursor-pointer select-none"
-        >
-          <div className="flex flex-wrap items-center gap-1.5">
-            {highlighted && effectiveTag === 'NEW' && (
-              <span className="rounded-md bg-emerald-400 px-2 py-0.5 text-xs font-extrabold text-slate-950 shadow-sm">
-                【NEW】
-              </span>
-            )}
-            {highlighted && effectiveTag === 'UPDATED' && (
-              <span className="rounded-md bg-amber-400 px-2 py-0.5 text-xs font-extrabold text-slate-950 shadow-sm">
-                【更新】
-              </span>
-            )}
-            {highlighted && effectiveTag === 'CANCELLED' && (
-              <span className="rounded-md bg-rose-500 px-2 py-0.5 text-xs font-extrabold text-white shadow-sm">
-                【取消】
-              </span>
-            )}
-            <span
-              className={`font-mono text-sm font-extrabold sm:text-base ${
-                pendingTime
-                  ? 'rounded-md bg-amber-200 px-1.5 py-0.5 text-amber-950'
-                  : isInverted
-                    ? isCancelled
-                      ? 'text-rose-200 line-through decoration-rose-400'
-                      : 'text-amber-300 print:text-slate-900'
-                    : showTbd
-                      ? 'text-amber-700'
-                      : 'text-slate-900'
-              }`}
-            >
-              {compactTimeText}
-            </span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ring-1 ${
-                isInverted
-                  ? 'bg-slate-800 text-slate-100 ring-slate-600 print:bg-slate-100 print:text-slate-900'
-                  : meta.badge
-              }`}
-            >
-              {meta.label}
-            </span>
+      <div className="ops-strip-row print:hidden">
+        {/* Left side slot: Multi-select checkbox OR Drag reorder handle */}
+        {!isCancelled && selectMode ? (
+          <div className="ops-strip-side">
+            <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-300 bg-white/90 hover:bg-rose-50">
+              <input
+                type="checkbox"
+                checked={selected}
+                onChange={() => onToggleSelect?.()}
+                aria-label={`勾選刪除「${displayTitle}」`}
+                className="h-5 w-5 cursor-pointer accent-rose-600"
+              />
+            </label>
           </div>
-          <h3
-            className={`mt-0.5 min-w-0 break-words text-base font-extrabold leading-snug sm:text-lg ${
-              isInverted ? 'text-white print:text-slate-900' : 'text-slate-900'
-            } ${isCancelled ? 'line-through decoration-rose-400 decoration-2 opacity-90' : ''}`}
-          >
-            {displayTitle}
-            {roleBadges.map((badge) => (
-              <em
-                key={badge.tier}
-                className={`ops-role-badge ${
-                  isInverted
-                    ? `${badge.invertedCls} print:bg-white print:text-slate-900 print:ring-slate-400`
-                    : badge.cls
-                }`}
-              >
-                {badge.label}
-              </em>
-            ))}
-          </h3>
-        </div>
+        ) : !isCancelled && handle ? (
+          <div className="ops-strip-side">{handle}</div>
+        ) : null}
 
-        {/* 最右側：獨立展開／收合按鈕 */}
+        {/* Primary Flight-Strip row */}
         <button
           type="button"
-          onClick={toggleExpand}
+          className="ops-entry"
           aria-expanded={isExpanded}
           aria-controls={detailsId}
-          className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl border px-3 text-sm font-extrabold transition print:hidden ${
-            isInverted
-              ? isExpanded
-                ? 'border-white bg-white text-slate-950 hover:bg-slate-100'
-                : 'border-slate-500 bg-slate-800 text-white hover:bg-slate-700'
-              : isExpanded
-                ? 'border-slate-800 bg-slate-800 text-white hover:bg-slate-700'
-                : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
-          }`}
+          onClick={selectMode && !isCancelled ? () => onToggleSelect?.() : toggleExpand}
         >
-          <span>{isExpanded ? '收合' : '展開'}</span>
-          {isExpanded ? (
-            <ChevronUp className="h-4 w-4" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="h-4 w-4" aria-hidden="true" />
-          )}
+          <span className={`ops-time${showTbd ? ' is-tbd' : ''}`}>
+            <span className="ops-time-s">{startLabel}</span>
+            {endLabel && <span className="ops-time-e">{endLabel}</span>}
+          </span>
+
+          <span className="ops-core">
+            <span className="ops-title-row">
+              <span className="ops-title">{displayTitle}</span>
+              {roleBadges.map((b) => (
+                <em key={b.tier} className={`ops-role-badge ${isInverted ? b.invertedCls : b.cls}`}>
+                  {b.label}
+                </em>
+              ))}
+              {highlighted && effectiveTag === 'NEW' && <span className="ops-tag new">NEW</span>}
+              {highlighted && effectiveTag === 'UPDATED' && <span className="ops-tag updated">更新</span>}
+              {highlighted && effectiveTag === 'CANCELLED' && <span className="ops-tag cancelled">取消</span>}
+              {u.kind === 'meeting' && <span className="ops-tag meeting">{meta.label}</span>}
+              {vipList.length > 0 && <span className="ops-tag vip">{vipList[0]}</span>}
+              {isVehiclePending && <span className="ops-tag pending-veh">用車暫定</span>}
+            </span>
+
+            <span className="ops-sub">
+              {locText && (
+                <span className="ops-place">
+                  <MapPin size={12} strokeWidth={2.2} aria-hidden="true" />
+                  {locText}
+                </span>
+              )}
+              {firstPlate && !isVehiclePending && <span className="ops-sub-extra mono">{firstPlate}</span>}
+              {u.convenorName && <span className="ops-sub-extra">{u.convenorName}</span>}
+            </span>
+          </span>
+
+          <span className={`ops-chev${isExpanded ? ' is-open' : ''}`} aria-hidden="true">
+            <ChevronDown size={16} strokeWidth={2.2} />
+          </span>
         </button>
       </div>
 
-      </div>
       {/* 拖曳／移動後的新時間編輯提示（折疊時也顯示，方便立刻確認或微調新時間） */}
       {pendingTime && (
-        <div className="border-t border-amber-300 bg-amber-50 px-3 py-2.5 print:hidden">
-          <p className="text-sm font-extrabold text-amber-950">
+        <div className="border-t border-amber-300 bg-amber-50 px-3 py-2.5 text-amber-950 print:hidden">
+          <p className="text-xs font-extrabold">
             移動後的新時間（原：{pendingTime.originalLabel}）
           </p>
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
@@ -369,14 +294,16 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             </label>
             <input
               id={`pt-${item.id}`}
-              type="text" inputMode="numeric" placeholder="0830 或 08:30"
+              type="text"
+              inputMode="numeric"
+              placeholder="0830 或 08:30"
               value={pendingTime.isTBD ? '' : pendingTime.startTime}
-              onChange={e => {
+              onChange={(e) => {
                 const raw = e.target.value;
                 const parsed = parseTimeInput(raw);
                 pendingTime.onChange({ startTime: parsed.status === 'valid' ? parsed.hhmm : raw, isTBD: !raw.trim() });
               }}
-              className="min-h-[44px] min-w-0 max-w-full rounded-lg border border-amber-400 bg-white px-2 font-mono text-base font-bold disabled:bg-slate-100"
+              className="min-h-[44px] min-w-0 max-w-full rounded-lg border border-amber-400 bg-white px-2.5 font-mono text-base font-bold text-slate-900 disabled:bg-slate-100"
             />
             <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 text-sm font-bold text-amber-950">
               <input
@@ -389,24 +316,26 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
               />
               時間待定
             </label>
-            <button type="button" className="min-h-11" onClick={() => pendingTime.onChange({ startTime: '', isTBD: true })}>清除</button>
-            <TimeChoices label="移動後開始" value={pendingTime.isTBD ? '' : pendingTime.startTime}
-              onChange={startTime => pendingTime.onChange({ startTime, isTBD: false })} />
+            <button
+              type="button"
+              className="min-h-[44px] rounded-lg border border-amber-300 bg-white px-2.5 text-xs font-bold text-amber-950"
+              onClick={() => pendingTime.onChange({ startTime: '', isTBD: true })}
+            >
+              清除
+            </button>
+            <TimeChoices
+              label="移動後開始"
+              value={pendingTime.isTBD ? '' : pendingTime.startTime}
+              onChange={(startTime) => pendingTime.onChange({ startTime, isTBD: false })}
+            />
           </div>
         </div>
       )}
 
-      {/* 展開後的完整內容區（反白卡片內維持白底深字方便閱讀；列印時自動展開） */}
-      <div
-        id={detailsId}
-        className={
-          isExpanded
-            ? 'border-t border-slate-200 bg-white px-3 pb-3 pt-2 text-slate-900 sm:px-4 sm:pb-4'
-            : 'hidden print:block print:border-t print:border-slate-100 print:bg-white print:px-3 print:pb-3 print:pt-2 print:text-slate-900'
-        }
-      >
+      {/* 展開後的完整明細抽屜（列印時自動展開） */}
+      <div id={detailsId} className={isExpanded ? 'ops-detail is-open' : 'ops-detail'}>
         {isCancelled && (
-          <div className="mb-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-extrabold text-rose-950">
+          <div className="ops-diff-note">
             此項目於核定後取消
             {postApprovalChangeNote || item.cancelledAfterApproval?.reason
               ? `：${postApprovalChangeNote || item.cancelledAfterApproval?.reason}`
@@ -416,34 +345,33 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
         )}
 
         {!isCancelled && effectiveTag === 'UPDATED' && postApprovalChangeNote && (
-          <div className="mb-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-extrabold text-amber-950">
-            核定後更新：{postApprovalChangeNote}
-          </div>
+          <div className="ops-diff-note">核定後更新：{postApprovalChangeNote}</div>
         )}
 
-        <dl>
+        {!isCancelled && effectiveTag === 'NEW' && (
+          <div className="ops-diff-note">核定後新增項目</div>
+        )}
+
+        <dl className="ops-kv">
           <Row label="時間">
             <span className="font-mono">{u.timeLabel}</span>
           </Row>
           <Row label="地點" muted={!locText}>
             {locText || '未填'}
           </Row>
-          <Row label="主持長官" muted={!u.host}>
-            {stripScheduleEmojis(u.host).trim() || '無'}
-          </Row>
-          <Row label="承辦人" muted={!u.convenorName}>
+          {u.host && <Row label="主持">{u.host}</Row>}
+          {vipList.length > 0 && <Row label="長官">{vipList.join('、')}</Row>}
+          <Row label="承辦" muted={!u.convenorName}>
             {u.convenorName ? (
-              <span className="inline-flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex flex-wrap items-center gap-2">
                 <span>
-                  {u.convenorUnit && !u.convenorName.includes(u.convenorUnit)
-                    ? `${stripScheduleEmojis(u.convenorUnit).trim()} `
-                    : ''}
-                  {stripScheduleEmojis(u.convenorName).trim()}
+                  {u.convenorUnit && !u.convenorName.includes(u.convenorUnit) ? `${u.convenorUnit} ` : ''}
+                  {u.convenorName}
                 </span>
                 {u.convenorPhone && (
                   <a
                     href={`tel:${u.convenorPhone.replace(/[^\d+]/g, '')}`}
-                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-emerald-600 px-2 font-mono text-xs font-bold text-white print:hidden"
+                    className="ops-tel print:hidden"
                   >
                     <Phone className="h-3 w-3" aria-hidden="true" />
                     {u.convenorPhone}
@@ -454,35 +382,27 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
               '未填'
             )}
           </Row>
-          <Row label="與會人員" muted={u.attendees.length === 0}>
-            {u.attendees.length ? u.attendees.map((x) => stripScheduleEmojis(x).trim()).filter(Boolean).join('、') : '無'}
-          </Row>
-          <Row label="攜帶物品" muted={u.carryItems.length === 0}>
-            {u.carryItems.length ? u.carryItems.map((x) => stripScheduleEmojis(x).trim()).filter(Boolean).join('、') : '無'}
-          </Row>
+          {u.attendees.length > 0 && <Row label="對象">{u.attendees.join('、')}</Row>}
+          {u.carryItems.length > 0 && <Row label="攜帶">{u.carryItems.join('、')}</Row>}
           <Row label="派車" muted={!u.needVehicle}>
             {!u.needVehicle ? (
               '不需要'
-            ) : u.vehicleStatus === 'plate_tbd' ? (
-              '需要（車號待補）'
             ) : u.vehicleStatus === 'pending' || u.vehicles.length === 0 ? (
-              '需要（車輛資料暫定）'
+              <span className="ops-tag pending-veh">需要（車輛資料暫定）</span>
             ) : (
               <ul className="space-y-0.5">
                 {u.vehicles.map((v) => (
                   <li key={v.id}>
-                    <span className="font-mono">{v.plate}</span>
-                    {v.vehicleType ? `（${stripScheduleEmojis(v.vehicleType).trim()}）` : ''}
-                    {v.custodianUnit ? `｜${stripScheduleEmojis(v.custodianUnit).trim()}` : ''}
-                    {v.commander ? `｜車長 ${stripScheduleEmojis(v.commander).trim()}` : ''}
-                    {v.driver ? `｜駕駛 ${stripScheduleEmojis(v.driver).trim()}` : ''}
+                    <span className="font-mono font-bold">{v.plate}</span>
+                    {v.vehicleType ? `（${v.vehicleType}）` : ''}
+                    {v.custodianUnit ? `｜${v.custodianUnit}` : ''}
+                    {v.commander ? `｜車長 ${v.commander}` : ''}
+                    {v.driver ? `｜駕駛 ${v.driver}` : ''}
                     {v.assemblyPoint || v.destination ? (
-                      <span className="block text-slate-600">
-                        {v.assemblyPoint ? `集合點：${stripScheduleEmojis(v.assemblyPoint).trim()}` : ''}
+                      <span className="block opacity-80">
+                        {v.assemblyPoint ? `集合點：${v.assemblyPoint}` : ''}
                         {v.assemblyPoint && v.destination ? ' → ' : ''}
-                        {v.destination
-                          ? `${v.assemblyPoint ? '' : '前往：'}${stripScheduleEmojis(v.destination).trim()}`
-                          : ''}
+                        {v.destination ? v.destination : ''}
                       </span>
                     ) : null}
                   </li>
@@ -491,13 +411,13 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             )}
           </Row>
           {historyList.length > 0 && (
-            <Row label="修改歷程">
+            <Row label="歷程">
               <div className="print:hidden">
                 <button
                   type="button"
                   onClick={() => setShowAllHistory((v) => !v)}
                   aria-expanded={showAllHistory}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-extrabold text-slate-700 transition hover:bg-slate-100"
+                  className="ops-act"
                 >
                   <span>
                     {showAllHistory ? '收合' : '展開'}修改歷程（{historyList.length} 筆）
@@ -509,15 +429,13 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
                   )}
                 </button>
                 {showAllHistory && (
-                  <ul className="mt-1.5 max-h-48 space-y-1 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs font-semibold text-slate-700">
+                  <ul className="ops-history-list space-y-1">
                     {historyList.map((rec) => (
                       <li key={rec.id} className="break-words">
-                        <span className="font-mono font-bold text-slate-900">
-                          {dayjs(rec.at).format('MM/DD HH:mm')}
-                        </span>
+                        <span className="font-mono font-bold">{dayjs(rec.at).format('MM/DD HH:mm')}</span>
                         {' — '}
                         <span>{rec.label}</span>
-                        {rec.detail ? <span className="text-slate-500">（{rec.detail}）</span> : null}
+                        {rec.detail ? <span className="opacity-75">（{rec.detail}）</span> : null}
                       </li>
                     ))}
                   </ul>
@@ -528,17 +446,17 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
         </dl>
 
         {remark && (
-          <div className="mt-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-sm text-amber-950">
-            <span className="font-bold">備註：</span>
-            <span className="whitespace-pre-wrap break-words">{remark}</span>
+          <div className="ops-remark">
+            <strong>備註：</strong>
+            {remark}
           </div>
         )}
 
         {/* 手機／快捷點選「移到時段」與上下微調（已取消項目不顯示） */}
         {!isCancelled && onMoveToSection && currentSection && (
-          <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-2.5 print:hidden">
+          <div className="ops-section-mover print:hidden">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-extrabold text-slate-600">移到時段</span>
+              <span className="text-xs font-extrabold opacity-80">移到時段</span>
               {onStepOrder && (
                 <div className="flex items-center gap-1.5">
                   <button
@@ -546,7 +464,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
                     disabled={!canMoveUp}
                     onClick={() => onStepOrder(-1)}
                     aria-label={`把「${item.title}」往上移一格`}
-                    className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                    className="ops-act disabled:opacity-40"
                   >
                     <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
                     上移
@@ -556,7 +474,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
                     disabled={!canMoveDown}
                     onClick={() => onStepOrder(1)}
                     aria-label={`把「${item.title}」往下移一格`}
-                    className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                    className="ops-act disabled:opacity-40"
                   >
                     <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
                     下移
@@ -574,11 +492,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
                     disabled={isCurrent}
                     aria-current={isCurrent ? 'true' : undefined}
                     onClick={() => onMoveToSection(sec)}
-                    className={`min-h-[44px] rounded-xl px-2 text-sm font-extrabold transition ${
-                      isCurrent
-                        ? 'bg-slate-800 text-white'
-                        : 'border border-slate-300 bg-white text-slate-800 hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-900'
-                    }`}
+                    className={`ops-act justify-center ${isCurrent ? 'primary' : ''}`}
                   >
                     {SECTION_SHORT_LABEL[sec]}
                   </button>
@@ -588,13 +502,13 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           </div>
         )}
 
-        {/* 動作 */}
-        <div className="mt-2.5 flex flex-wrap gap-1.5 print:hidden">
+        {/* 動作列 */}
+        <div className="flex flex-wrap gap-1.5 pt-1 print:hidden">
           <button
             type="button"
             onClick={handleCopy}
             aria-label={`一鍵複製「${displayTitle}」LINE 文字`}
-            className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-slate-900 px-3 text-sm font-bold text-white hover:bg-slate-800"
+            className="ops-act primary"
           >
             {copied ? <Check className="h-4 w-4" aria-hidden="true" /> : <Copy className="h-4 w-4" aria-hidden="true" />}
             {copied ? '已複製 LINE' : '複製 LINE'}
@@ -604,7 +518,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
               <button
                 type="button"
                 onClick={() => void onRestoreCancelled(item)}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border-2 border-emerald-600 bg-emerald-50 px-3.5 text-sm font-extrabold text-emerald-950 hover:bg-emerald-100"
+                className="ops-act primary"
               >
                 <RotateCcw className="h-4 w-4" aria-hidden="true" />
                 恢復此行程（取消刪除）
@@ -613,22 +527,20 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           ) : (
             <>
               {onEdit && (
-                <button
-                  type="button"
-                  onClick={() => onEdit(item)}
-                  className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
-                >
-                  <Pencil className="h-4 w-4" aria-hidden="true" />
+                <button type="button" onClick={() => onEdit(item)} className="ops-act">
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                   編輯
                 </button>
               )}
+              {onMoveOrExtend && (
+                <button type="button" onClick={() => onMoveOrExtend(item)} className="ops-act">
+                  <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+                  延續／移轉
+                </button>
+              )}
               {onSaveFavorite && (
-                <button
-                  type="button"
-                  onClick={() => onSaveFavorite(item)}
-                  className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 text-sm font-bold text-amber-900 hover:bg-amber-100"
-                >
-                  <Star className="h-4 w-4" aria-hidden="true" />
+                <button type="button" onClick={() => onSaveFavorite(item)} className="ops-act">
+                  <Star className="h-3.5 w-3.5" aria-hidden="true" />
                   存常用
                 </button>
               )}
@@ -637,9 +549,9 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
                   type="button"
                   onClick={() => void onDelete(item)}
                   aria-label={`刪除「${item.title}」`}
-                  className="inline-flex min-h-[44px] items-center gap-1 rounded-xl px-3 text-sm font-bold text-red-700 hover:bg-red-50"
+                  className="ops-act danger"
                 >
-                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   刪除
                 </button>
               )}

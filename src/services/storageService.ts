@@ -31,6 +31,7 @@ import type {
 } from '../types/schedule';
 import { stripDuplicateLeadingTime } from '../utils/lineFormatter';
 import { sortScheduleItems } from '../utils/lineParser';
+import { cloneScheduleItemToDate, isCopyableScheduleItem, makeScheduleDupSignature } from '../utils/scheduleClone';
 import { buildCanonicalSnapshot, computeDayApprovalView, contentFingerprint } from '../utils/scheduleDiff';
 import { newItemId, nextSortOrder, sortByTime, toUnified } from '../utils/unified';
 import { verifyApproverPermission } from './approvalAuthService';
@@ -416,6 +417,107 @@ export async function moveScheduleItemToDate(params: {
   }
 
   return { movedItem, notice };
+}
+
+/**
+ * 將既有行程「延續」到隔日或連續多日：
+ * - 完整保留來源日期原項目不動（不刪除、不標【取消】、不寫入移出紀錄）
+ * - 為每個目標日期建立獨立副本（不帶原核定狀態／異動標記；目標日若已核定會自動顯示【NEW】）
+ * - 預設自動略過已存在相同簽章（同時間＋同標題）的日期，避免重複延續
+ */
+export async function extendScheduleItemToDates(params: {
+  sourceItem: ScheduleItem;
+  targetDates: string[];
+  skipDuplicates?: boolean;
+}): Promise<{ addedDates: string[]; skippedDates: string[]; createdItems: ScheduleItem[] }> {
+  const sourceDate = params.sourceItem.date;
+  const skipDuplicates = params.skipDuplicates ?? true;
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(sourceDate)) {
+    throw new Error('來源日期格式無效，無法延續行程。');
+  }
+
+  const uniqueTargets = Array.from(
+    new Set(
+      params.targetDates
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d !== sourceDate)
+    )
+  ).sort();
+
+  if (uniqueTargets.length === 0) {
+    throw new Error('請至少選擇一個不同於原日期的目標日期。');
+  }
+  if (uniqueTargets.length > 31) {
+    throw new Error('單次最多延續 31 天，請縮短日期區間後再分批延續。');
+  }
+
+  const sourceItems = await fetchDailyScheduleItems(sourceDate);
+  const persistedSource = sourceItems.find((x) => x.id === params.sourceItem.id);
+  if (!persistedSource) {
+    throw new Error('找不到來源日期的原項目，未新增任何資料。');
+  }
+
+  const sourceSig = makeScheduleDupSignature(persistedSource);
+  const now = Date.now();
+  const addedDates: string[] = [];
+  const skippedDates: string[] = [];
+  const createdItems: ScheduleItem[] = [];
+
+  // 逐批讀取目標日既有項目並準備寫入
+  for (let i = 0; i < uniqueTargets.length; i += 6) {
+    const chunk = uniqueTargets.slice(i, i + 6);
+    const loaded = await Promise.all(chunk.map(async (d) => ({ date: d, items: await fetchDailyScheduleItems(d) })));
+    for (const { date: targetDate, items: targetItems } of loaded) {
+      if (skipDuplicates) {
+        const existingSigs = new Set(
+          targetItems
+            .filter((x) => !x.cancelledAfterApproval && isCopyableScheduleItem(x))
+            .map(makeScheduleDupSignature)
+        );
+        if (existingSigs.has(sourceSig)) {
+          skippedDates.push(targetDate);
+          continue;
+        }
+      }
+      const cloned = stripUndefinedDeep(
+        cloneScheduleItemToDate(persistedSource, targetDate, nextSortOrder(targetItems), now)
+      );
+      createdItems.push(cloned);
+      addedDates.push(targetDate);
+    }
+  }
+
+  if (createdItems.length === 0) {
+    return { addedDates, skippedDates, createdItems };
+  }
+
+  const db = getDb();
+  if (db) {
+    const batch = writeBatch(db);
+    for (const it of createdItems) {
+      batch.set(doc(db, 'schedules', it.date, 'items', it.id), it);
+    }
+    await batch.commit();
+  }
+
+  if (typeof window !== 'undefined') {
+    const rawItemsBackup = window.localStorage.getItem(LS_ITEMS_KEY);
+    try {
+      const itemsMap = readLocalItemsMap();
+      for (const it of createdItems) {
+        const existing = (itemsMap[it.date] || []).filter((x) => x.id !== it.id);
+        itemsMap[it.date] = sortScheduleItems([...existing, it]);
+      }
+      window.localStorage.setItem(LS_ITEMS_KEY, JSON.stringify(itemsMap));
+      emitLocalChange();
+    } catch (err) {
+      if (rawItemsBackup !== null) window.localStorage.setItem(LS_ITEMS_KEY, rawItemsBackup);
+      else window.localStorage.removeItem(LS_ITEMS_KEY);
+      throw err;
+    }
+  }
+
+  return { addedDates, skippedDates, createdItems };
 }
 
 /**

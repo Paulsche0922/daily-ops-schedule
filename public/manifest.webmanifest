@@ -1,0 +1,29 @@
+{
+  "name": "每日工管表",
+  "short_name": "工管表",
+  "description": "每日工管表時刻軌排程、跨日移轉／延續與 LINE 綜整輸出系統",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0e2233",
+  "theme_color": "#0e2233",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
