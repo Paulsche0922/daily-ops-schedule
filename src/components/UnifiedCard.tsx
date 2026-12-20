@@ -11,6 +11,7 @@ import {
   MapPin,
   Pencil,
   Phone,
+  Repeat,
   RotateCcw,
   Star,
   Trash2,
@@ -43,6 +44,7 @@ interface UnifiedCardProps {
   expanded?: boolean;
   onToggleExpand?: () => void;
   onEdit?: (item: ScheduleItem) => void;
+  onMoveOrExtend?: (item: ScheduleItem) => void;
   onDelete?: (item: ScheduleItem) => void | Promise<void>;
   onSaveFavorite?: (item: ScheduleItem) => void;
   /** 拖曳把手（放在最左側，折疊時同樣顯示，與右側展開鈕分開避免誤觸） */
@@ -99,6 +101,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   expanded: controlledExpanded,
   onToggleExpand,
   onEdit,
+  onMoveOrExtend,
   onDelete,
   onSaveFavorite,
   handle,
@@ -511,7 +514,13 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
               {onEdit && (
                 <button type="button" onClick={() => onEdit(item)} className="ops-act">
                   <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                  編輯／跨日移轉
+                  編輯
+                </button>
+              )}
+              {onMoveOrExtend && (
+                <button type="button" onClick={() => onMoveOrExtend(item)} className="ops-act">
+                  <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+                  延續／移轉
                 </button>
               )}
               {onSaveFavorite && (

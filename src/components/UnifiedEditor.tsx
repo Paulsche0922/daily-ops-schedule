@@ -2339,6 +2339,8 @@ export const UnifiedEditorModal: React.FC<{
   onSave: (finalItem: ScheduleItem) => Promise<void> | void;
   /** 編輯既有會議／行程時提供「移到其他日期」（只換日期，保留原起訖時間及其他內容） */
   onMoveToDate?: (targetDate: string) => Promise<void>;
+  /** 編輯既有會議／行程時提供切換至「延續（保留原日）」模式 */
+  onOpenExtend?: () => void;
   /** 新增行程／會議時於表單最上方顯示「行程日期」月曆選擇欄位 */
   allowDatePick?: boolean;
   /** 目前日表所選日期（預設帶入） */
@@ -2353,6 +2355,7 @@ export const UnifiedEditorModal: React.FC<{
   onClose,
   onSave,
   onMoveToDate,
+  onOpenExtend,
   allowDatePick = false,
   defaultDate,
   templateOnly = false,
@@ -2487,24 +2490,35 @@ export const UnifiedEditorModal: React.FC<{
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-extrabold text-indigo-950">
-                      📅 需要改期？可移到其他日期
+                      跨日安排：移轉（取消原日）或延續（保留原日）
                     </p>
                     <p className="text-xs font-semibold text-slate-700">
-                      只換日期，完整保留原起訖時間（{origUnified.timeLabel}）及其他內容。
+                      完整保留原起訖時間（{origUnified.timeLabel}）及其他內容。
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMoveOpen(true);
-                      setMoveStep('pick');
-                      setMoveError('');
-                    }}
-                    className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-indigo-700 px-3.5 text-sm font-extrabold text-white shadow-sm hover:bg-indigo-800"
-                  >
-                    <Calendar className="h-4 w-4" aria-hidden="true" />
-                    移到其他日期
-                  </button>
+                  <div className="flex flex-wrap gap-1.5">
+                    {onOpenExtend && (
+                      <button
+                        type="button"
+                        onClick={onOpenExtend}
+                        className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-[#0b7a63] px-3.5 text-sm font-extrabold text-white shadow-sm hover:bg-[#086350]"
+                      >
+                        延續（保留原日）
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoveOpen(true);
+                        setMoveStep('pick');
+                        setMoveError('');
+                      }}
+                      className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-indigo-700 px-3.5 text-sm font-extrabold text-white shadow-sm hover:bg-indigo-800"
+                    >
+                      <Calendar className="h-4 w-4" aria-hidden="true" />
+                      移轉（取消原日）
+                    </button>
+                  </div>
                 </div>
               ) : moveStep === 'pick' ? (
                 <div className="space-y-3">

@@ -42,9 +42,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab }) 
       <header data-board={activeTab === 'board'} className="ops-top-nav sticky top-0 z-30 print:hidden">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-3 py-2 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className="ops-brand-mark flex h-9 w-9 shrink-0 items-center justify-center rounded-lg" aria-hidden="true">
-              <CalendarDays className="h-5 w-5" strokeWidth={2.2} />
-            </div>
+            <img src="./favicon.svg" alt="" className="h-9 w-9 shrink-0 rounded-lg shadow-sm" aria-hidden="true" />
             <div className="min-w-0">
               <div className="truncate text-sm font-extrabold tracking-wide text-white sm:text-[15px]">
                 每日工管表系統

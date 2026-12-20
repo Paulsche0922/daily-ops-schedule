@@ -38,6 +38,7 @@ import {
 import { ApproverAuthModal, type ApproverModalMode } from '../components/ApproverAuthModal';
 import { CopyScheduleModal } from '../components/CopyScheduleModal';
 import { ModalDialog } from '../components/ModalDialog';
+import { MoveOrExtendModal } from '../components/MoveOrExtendModal';
 import { PasteImportModal } from '../components/PasteImportModal';
 import { ReorderList, type ReorderToken } from '../components/ReorderList';
 import { RosterPanel } from '../components/RosterPanel';
@@ -56,6 +57,7 @@ import {
   approveDailySchedule,
   batchSaveDayItems,
   cancelOrDeleteScheduleItems,
+  extendScheduleItemToDates,
   fetchDailyScheduleItems,
   moveScheduleItemToDate,
   restoreCancelledScheduleItem,
@@ -145,6 +147,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
   const [pending, setPending] = useState<PendingOrder | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [copyModalOpen, setCopyModalOpen] = useState(false);
+  const [moveExtendTarget, setMoveExtendTarget] = useState<ScheduleItem | null>(null);
   const [savingOrder, setSavingOrder] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [deleteSelectMode, setDeleteSelectMode] = useState(false);
@@ -197,6 +200,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
     setDeleteSelectMode(false);
     setSelectedDeleteIds(new Set());
     setDeleteModal(null);
+    setMoveExtendTarget(null);
     setApproverModalMode(null);
     if (d !== selectedDate) {
       setDailyDoc(null);
@@ -927,9 +931,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
       <section aria-label="工管表標題與日期列" className="ops-head print:hidden">
         <div className="ops-head-top">
           <div className="ops-head-brand">
-            <div className="ops-brand-mark flex h-8 w-8 shrink-0 items-center justify-center rounded-lg md:hidden" aria-hidden="true">
-              <CalendarDays size={17} strokeWidth={2.2} />
-            </div>
+            <img src="./favicon.svg" alt="" className="h-8 w-8 shrink-0 rounded-lg shadow-sm md:hidden" aria-hidden="true" />
             <div className="min-w-0">
               <h1 className="truncate">每日工管表</h1>
               <label className="ops-date-picker">
@@ -1402,6 +1404,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                               setEditorTitle(kindOf(x) === 'meeting' ? '編輯會議' : '編輯行程');
                               setEditing(x);
                             }}
+                            onMoveOrExtend={(x) => setMoveExtendTarget(x)}
                             onDelete={handleDelete}
                             onSaveFavorite={handleSaveFavorite}
                           />
@@ -1460,6 +1463,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                               setEditorTitle(kindOf(x) === 'meeting' ? '編輯會議' : '編輯行程');
                               setEditing(x);
                             }}
+                            onMoveOrExtend={(x) => setMoveExtendTarget(x)}
                             onDelete={handleDelete}
                             onSaveFavorite={handleSaveFavorite}
                           />
@@ -1963,6 +1967,15 @@ export const BoardPage: React.FC<BoardPageProps> = ({
         templateOnly={templateOnly}
         submitLabel={templateOnly ? "儲存範本" : "💾 儲存（直接上表）"}
         onClose={() => { setEditing(null); setTemplateOnly(false); }}
+        onOpenExtend={
+          editingIsExisting && editing
+            ? () => {
+                const target = editing;
+                setEditing(null);
+                setMoveExtendTarget(target);
+              }
+            : undefined
+        }
         onMoveToDate={
           editingIsExisting && editing
             ? async (targetDate) => {
@@ -2060,6 +2073,49 @@ export const BoardPage: React.FC<BoardPageProps> = ({
           flash(
             `📥 已從 ${dayjs(sourceDate).format('MM/DD')} 複製 ${count} 筆行程到 ${dayjs(targetDate).format('MM/DD')}（未覆蓋既有行程）`
           );
+        }}
+      />
+
+      <MoveOrExtendModal
+        open={Boolean(moveExtendTarget)}
+        item={moveExtendTarget}
+        sourceDayApproved={Boolean(
+          moveExtendTarget && docForExport.approval && moveExtendTarget.id in docForExport.approval.itemFingerprints
+        )}
+        onClose={() => setMoveExtendTarget(null)}
+        onMove={async (targetItem, targetDate) => {
+          const wasApprovedItem = Boolean(
+            docForExport.approval && targetItem.id in docForExport.approval.itemFingerprints
+          );
+          const { notice } = await moveScheduleItemToDate({
+            sourceItem: targetItem,
+            targetDate,
+          });
+          flash(
+            wasApprovedItem
+              ? `已將「${notice.title}」移轉至 ${dayjs(targetDate).format('MM/DD')}（原核定日已保留【取消】標示）`
+              : `已將「${notice.title}」移轉至 ${dayjs(targetDate).format('MM/DD')}（原日已移除並留移出紀錄）`
+          );
+        }}
+        onExtend={async (targetItem, targetDates, skipDuplicates) => {
+          const res = await extendScheduleItemToDates({
+            sourceItem: targetItem,
+            targetDates,
+            skipDuplicates,
+          });
+          const addedText = res.addedDates.length
+            ? res.addedDates.length === 1
+              ? dayjs(res.addedDates[0]).format('MM/DD')
+              : `${dayjs(res.addedDates[0]).format('MM/DD')}～${dayjs(res.addedDates[res.addedDates.length - 1]).format('MM/DD')}（${res.addedDates.length} 天）`
+            : '';
+          if (res.addedDates.length === 0) {
+            flash(`所選 ${res.skippedDates.length} 天皆已存在相同行程，未重複新增`);
+          } else if (res.skippedDates.length > 0) {
+            flash(`已延續至 ${addedText}（原日保留，已略過 ${res.skippedDates.length} 天重複）`);
+          } else {
+            flash(`已延續「${targetItem.title}」至 ${addedText}（原日保留）`);
+          }
+          return { addedDates: res.addedDates, skippedDates: res.skippedDates };
         }}
       />
 
