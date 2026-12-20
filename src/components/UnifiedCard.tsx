@@ -19,6 +19,7 @@ import {
 import type { ItemChangeRecord, PostApprovalTag, ScheduleItem } from '../types/schedule';
 import { copyText } from '../utils/clipboard';
 import { formatLocationsSmart, formatSingleItemToLine, stripDuplicateLeadingTime } from '../utils/lineFormatter';
+import { roleBadgesOf, stripScheduleEmojis } from '../utils/roleBadge';
 import {
   parseTimeInput,
   KIND_META,
@@ -138,9 +139,11 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   const showTbd = pendingTime ? pendingTime.isTBD : !u.startTime && !u.endTime;
   const meta = KIND_META[u.kind];
   const [copied, setCopied] = useState(false);
-  const locText = formatLocationsSmart(u.locations, item.routeMode === 'route' ? ' → ' : '、');
+  const locText = stripScheduleEmojis(formatLocationsSmart(u.locations, item.routeMode === 'route' ? ' → ' : '、')).trim();
+  const cleanTitleRaw = stripScheduleEmojis(item.title || '').trim();
   const displayTitle =
-    stripDuplicateLeadingTime(item.title, showStart, u.endTime) || item.title.trim() || '（未填名稱）';
+    stripDuplicateLeadingTime(cleanTitleRaw, showStart, u.endTime) || cleanTitleRaw || '（未填名稱）';
+  const roleBadges = roleBadgesOf(item);
 
   const compactTimeText = pendingTime
     ? pendingTime.isTBD || !pendingTime.startTime
@@ -203,7 +206,14 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
       {/* Print-only crisp header */}
       <div className="hidden border-b border-slate-200 px-3 py-1.5 text-slate-900 print:flex print:items-baseline print:gap-2">
         <span className="font-mono text-sm font-bold">{compactTimeText}</span>
-        <span className="text-sm font-bold">{displayTitle}</span>
+        <span className="text-sm font-bold">
+          {displayTitle}
+          {roleBadges.map((b) => (
+            <em key={b.tier} className={`ops-role-badge ${b.cls}`}>
+              {b.label}
+            </em>
+          ))}
+        </span>
         {tagText && <span className="text-xs font-extrabold">【{tagText}】</span>}
       </div>
 
@@ -241,6 +251,11 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           <span className="ops-core">
             <span className="ops-title-row">
               <span className="ops-title">{displayTitle}</span>
+              {roleBadges.map((b) => (
+                <em key={b.tier} className={`ops-role-badge ${isInverted ? b.invertedCls : b.cls}`}>
+                  {b.label}
+                </em>
+              ))}
               {highlighted && effectiveTag === 'NEW' && <span className="ops-tag new">NEW</span>}
               {highlighted && effectiveTag === 'UPDATED' && <span className="ops-tag updated">更新</span>}
               {highlighted && effectiveTag === 'CANCELLED' && <span className="ops-tag cancelled">取消</span>}
@@ -492,11 +507,11 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           <button
             type="button"
             onClick={handleCopy}
-            aria-label={`複製「${item.title}」LINE 文字`}
+            aria-label={`一鍵複製「${displayTitle}」LINE 文字`}
             className="ops-act primary"
           >
             {copied ? <Check className="h-4 w-4" aria-hidden="true" /> : <Copy className="h-4 w-4" aria-hidden="true" />}
-            {copied ? '已複製' : '複製單筆'}
+            {copied ? '已複製 LINE' : '複製 LINE'}
           </button>
           {isCancelled ? (
             onRestoreCancelled && (

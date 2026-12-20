@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import dayjs from 'dayjs';
-import { ChevronRight } from 'lucide-react';
+import { Check, ChevronRight, Copy } from 'lucide-react';
 import { fetchDailyScheduleDoc, fetchDailyScheduleItems } from '../services/storageService';
+import { copyText } from '../utils/clipboard';
+import { formatLocationsSmart, formatScheduleRangeToLine, stripDuplicateLeadingTime } from '../utils/lineFormatter';
+import { roleBadgesOf, stripScheduleEmojis } from '../utils/roleBadge';
 import { computeDayApprovalView } from '../utils/scheduleDiff';
-import { formatLocationsSmart, stripDuplicateLeadingTime } from '../utils/lineFormatter';
 import { remarkOf, toUnified } from '../utils/unified';
 
 type Day = { date: string; view: ReturnType<typeof computeDayApprovalView> };
@@ -19,6 +21,7 @@ export function ScheduleRange({ date, search, onJump }: Props) {
   const [to, setTo] = useState(dayjs(date).add(6, 'day').format('YYYY-MM-DD'));
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<{ key: string; days: Day[]; error?: string }>();
+  const [copied, setCopied] = useState(false);
   const key = from + '/' + to;
   const days = result?.key === key ? result.days : [];
   const status = result?.key === key ? result.error : '讀取中…';
@@ -53,6 +56,25 @@ export function ScheduleRange({ date, search, onJump }: Props) {
     rows: view.displayItems.filter((item) => !term ||
       [item.title, ...toUnified(item).locations, remarkOf(item)].some((s) => s?.toLowerCase().includes(term))),
   })).filter((group) => !search || group.rows.length);
+
+  const nonEmptyGroups = groups.filter((g) => g.rows.length > 0);
+  const handleCopyRange = async () => {
+    const text = formatScheduleRangeToLine(
+      nonEmptyGroups.map((g) => ({
+        date: g.day,
+        items: g.rows,
+        itemTags: g.view.itemTags,
+        itemChangeNotes: g.view.itemChangeNotes,
+      })),
+      { includePhone: false, compact: false }
+    );
+    if (!text) return;
+    const ok = await copyText(text);
+    if (ok) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    }
+  };
 
   return (
     <div className="ops-range">
@@ -102,6 +124,19 @@ export function ScheduleRange({ date, search, onJump }: Props) {
         </>
       )}
 
+      {nonEmptyGroups.length > 0 && (
+        <div className="ops-range-bar">
+          <button
+            type="button"
+            onClick={() => void handleCopyRange()}
+            className="ops-act primary"
+          >
+            {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+            {copied ? '已複製區間 LINE' : '一鍵複製區間 LINE'}
+          </button>
+        </div>
+      )}
+
       {(!valid || !enabled || status || !groups.length) && (
         <p role="status" className="text-sm font-medium text-slate-500">
           {!valid ? '請選擇 1 至 31 天' : !enabled ? '輸入關鍵字搜尋' : status || '查無行程'}
@@ -122,15 +157,24 @@ export function ScheduleRange({ date, search, onJump }: Props) {
             const u = toUnified(item);
             const tag = view.itemTags[item.id];
             const timeShort = u.startTime || (u.timeLabel === '時間待定' ? '待定' : u.timeLabel);
+            const titleRaw = stripScheduleEmojis(item.title || '').trim();
+            const titleText = stripDuplicateLeadingTime(titleRaw, u.startTime, u.endTime) || titleRaw;
+            const locText = stripScheduleEmojis(formatLocationsSmart(u.locations, '、')).trim();
+            const roleBadges = roleBadgesOf(item);
             return (
               <button key={item.id} type="button" className="ops-range-row" onClick={() => onJump(day, item.id)}>
                 <span className="t">{timeShort}</span>
                 <span className="min-w-0">
-                  <strong className="block truncate font-bold">
-                    {stripDuplicateLeadingTime(item.title, u.startTime, u.endTime) || item.title}
+                  <strong className="font-bold">
+                    {titleText}
+                    {roleBadges.map((b) => (
+                      <em key={b.tier} className={`ops-role-badge ${b.cls}`}>
+                        {b.label}
+                      </em>
+                    ))}
                   </strong>
                   <span className={`sub${search ? '' : ' ops-place'}`}>
-                    {formatLocationsSmart(u.locations, '、') || '未填地點'}
+                    {locText || '未填地點'}
                   </span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">

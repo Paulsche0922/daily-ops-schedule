@@ -563,8 +563,17 @@ function normalizeDictionaryPayload(raw: Partial<PersonalDictionary>): PersonalD
         needVehicle:
           it.vehicleStatus === 'none'
             ? false
-            : Boolean(it.needVehicle || it.vehicleStatus === 'pending' || it.vehicleStatus === 'confirmed' || hydratedGroups.length > 0),
-        ...(it.vehicleStatus === 'none' || it.vehicleStatus === 'pending' || it.vehicleStatus === 'confirmed'
+            : Boolean(
+                it.needVehicle ||
+                  it.vehicleStatus === 'pending' ||
+                  it.vehicleStatus === 'plate_tbd' ||
+                  it.vehicleStatus === 'confirmed' ||
+                  hydratedGroups.length > 0
+              ),
+        ...(it.vehicleStatus === 'none' ||
+        it.vehicleStatus === 'pending' ||
+        it.vehicleStatus === 'plate_tbd' ||
+        it.vehicleStatus === 'confirmed'
           ? { vehicleStatus: it.vehicleStatus }
           : {}),
         vehicleGroups: hydratedGroups,

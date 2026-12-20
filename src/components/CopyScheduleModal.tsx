@@ -6,6 +6,7 @@ import { ModalDialog } from './ModalDialog';
 import { batchSaveDayItems, fetchDailyScheduleItems } from '../services/storageService';
 import type { ScheduleItem } from '../types/schedule';
 import { formatLocationsSmart, stripDuplicateLeadingTime } from '../utils/lineFormatter';
+import { roleBadgesOf, stripScheduleEmojis } from '../utils/roleBadge';
 import {
   cloneScheduleItemToDate,
   isCopyableScheduleItem as isCopyableItem,
@@ -419,9 +420,13 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
                 const meta = KIND_META[u.kind];
                 const checked = selectedIds.has(it.id);
                 const isDup = targetDupSignatures.has(makeDupSignature(it));
+                const cleanTitleRaw = stripScheduleEmojis(it.title || '').trim();
                 const cleanTitle =
-                  stripDuplicateLeadingTime(it.title || '', it.startTime, u.endTime) || it.title || '（未填名稱）';
-                const locText = formatLocationsSmart(u.locations, it.routeMode === 'route' ? ' ➡️ ' : '、');
+                  stripDuplicateLeadingTime(cleanTitleRaw, it.startTime, u.endTime) || cleanTitleRaw || '（未填名稱）';
+                const locText = stripScheduleEmojis(
+                  formatLocationsSmart(u.locations, it.routeMode === 'route' ? ' → ' : '、')
+                ).trim();
+                const badges = roleBadgesOf(it);
                 const checkId = `${uid}-item-${it.id}`;
 
                 return (
@@ -449,9 +454,16 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
                             {u.timeLabel}
                           </span>
                           <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ring-1 ${meta.badge}`}>
-                            {meta.icon} {meta.label}
+                            {meta.label}
                           </span>
-                          <strong className="break-words text-slate-950">{cleanTitle}</strong>
+                          <strong className="break-words text-slate-950">
+                            {cleanTitle}
+                            {badges.map((b) => (
+                              <em key={b.tier} className={`ops-role-badge ${b.cls}`}>
+                                {b.label}
+                              </em>
+                            ))}
+                          </strong>
                           {isDup && (
                             <span className="rounded-md bg-amber-200 px-1.5 py-0.5 text-[11px] font-extrabold text-amber-950">
                               目標日已有同名同時段
@@ -462,9 +474,9 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
                         {(locText || u.host || u.convenorName) && (
                           <p className="mt-1 text-xs text-slate-600">
                             {[
-                              locText ? `📍${locText}` : '',
-                              u.host ? `🎖主持：${u.host}` : '',
-                              u.convenorName ? `👤承辦：${u.convenorName}` : '',
+                              locText ? `地點：${locText}` : '',
+                              u.host ? `主持：${stripScheduleEmojis(u.host).trim()}` : '',
+                              u.convenorName ? `承辦：${stripScheduleEmojis(u.convenorName).trim()}` : '',
                             ]
                               .filter(Boolean)
                               .join('｜')}
@@ -474,12 +486,18 @@ const CopyScheduleModalInner: React.FC<CopyScheduleModalProps> = ({
                         {(u.attendees.length > 0 || u.carryItems.length > 0 || u.needVehicle) && (
                           <p className="mt-0.5 text-xs text-slate-500">
                             {[
-                              u.attendees.length > 0 ? `👥${u.attendees.join('、')}` : '',
-                              u.carryItems.length > 0 ? `🎒${u.carryItems.join('、')}` : '',
+                              u.attendees.length > 0
+                                ? `與會：${u.attendees.map((x) => stripScheduleEmojis(x).trim()).filter(Boolean).join('、')}`
+                                : '',
+                              u.carryItems.length > 0
+                                ? `物品：${u.carryItems.map((x) => stripScheduleEmojis(x).trim()).filter(Boolean).join('、')}`
+                                : '',
                               u.needVehicle
-                                ? u.vehicleStatus === 'pending' || u.vehicles.length === 0
-                                  ? '🚗派車：需要（車輛資料暫定）'
-                                  : `🚗派車 ${u.vehicles.length} 台`
+                                ? u.vehicleStatus === 'plate_tbd'
+                                  ? '派車：需要（車號待補）'
+                                  : u.vehicleStatus === 'pending' || u.vehicles.length === 0
+                                    ? '派車：需要（車輛資料暫定）'
+                                    : `派車 ${u.vehicles.length} 台`
                                 : '',
                             ]
                               .filter(Boolean)

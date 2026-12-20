@@ -3,7 +3,6 @@ import 'dayjs/locale/zh-tw';
 import type { DailyScheduleDoc, PostApprovalTag, ScheduleItem } from '../types/schedule';
 import {
   isValidHhmm,
-  KIND_META,
   SECTION_META,
   remarkOf,
   SECTION_ORDER,
@@ -13,6 +12,7 @@ import {
   type DaySection,
 } from './unified';
 import { rosterTextOf } from './rosterParser';
+import { formatItemShortDate, roleTopSquareOf, stripScheduleEmojis } from './roleBadge';
 import { computeDayApprovalView } from './scheduleDiff';
 
 dayjs.locale('zh-tw');
@@ -22,6 +22,8 @@ export interface LineFormatOptions {
   includePhone: boolean;
   compact: boolean;
   markPending?: boolean;
+  /** 是否在每筆行程前加上日期（MM/DD）；預設 false（日期保留在工管表表頭，不於每筆時間前重複顯示） */
+  includeDate?: boolean;
   postApprovalTag?: PostApprovalTag;
   /** 核定後異動說明（用於【更新】／【取消】在 LINE 訊息標明哪裡修改或取消原因） */
   postApprovalChangeNote?: string;
@@ -141,11 +143,8 @@ export function stripDuplicateLeadingTime(
 
 /**
  * 單筆行程轉 LINE 標準純文字
- * 第一行：（核定後異動標籤）【NEW】／【更新】／【取消】＋圖示＋時間 標題📍地點（不列 1. 2. 3. 項次編號）
- * - 若為【取消】：保留標題與取消說明，避免直接消失
- * - 若為【更新】：附上🔸異動說明讓大家清楚知道哪裡修改
- * 後續：主持長官、承辦人、與會人員、攜帶物品、派車（依車型計數）、📝備註
- * 未填或只有「無」的欄位整行省略；不輸出持續時間
+ * 每筆行程開頭為「單一最高層級方塊（🟥 防衛部高勤 ＞ 🟧 營級 ＞ 🟨 連級；都沒有才用 ⬛️）＋時間＋行程名稱」，
+ * 方塊與時間之間留一格空白（日期保留於整份工管表表頭，不重複顯示），其餘 Emoji 一律移除，完整保留行程文字。
  */
 export function formatSingleItemToLine(
   item: ScheduleItem,
@@ -164,88 +163,118 @@ export function formatSingleItemToLine(
           : '';
 
   const u = toUnified(item);
-  const icon = KIND_META[u.kind].icon;
-  const cleanedTitle = stripDuplicateLeadingTime(item.title, u.startTime, u.endTime);
-  const displayTitle = cleanedTitle || item.title.trim() || '（未填名稱）';
-  const locSep = item.routeMode === 'route' ? ' ➡️ ' : '、';
-  const locText = formatLocationsSmart(u.locations, locSep);
+  const cleanText = (v: string | undefined | null) => stripScheduleEmojis(v || '').trim();
   const has = (v: string | undefined | null) => {
-    const t = (v || '').trim();
+    const t = cleanText(v);
     return t !== '' && t !== '無';
   };
-  const locPart = has(locText) ? `📍${locText}` : '';
+
+  const square = roleTopSquareOf(item);
+  const itemShortDate = formatItemShortDate(item.date);
+  const shortDate = options.includeDate === true ? itemShortDate : '';
+  const leadPrefix = shortDate ? `${square} ${shortDate}` : square;
+
+  const rawTitleClean = cleanText(item.title);
+  const cleanedTitle = stripDuplicateLeadingTime(rawTitleClean, u.startTime, u.endTime);
+  const displayTitle = cleanedTitle || rawTitleClean || '（未填名稱）';
+  const locSep = item.routeMode === 'route' ? ' → ' : '、';
+  const locText = cleanText(formatLocationsSmart(u.locations, locSep));
 
   if (effectiveTag === 'CANCELLED') {
-    const cancelReason =
+    const cancelReason = cleanText(
       options.postApprovalChangeNote ||
-      (item.cancelledAfterApproval?.movedToDate
-        ? `已改期移至 ${dayjs(item.cancelledAfterApproval.movedToDate).format('MM/DD')}`
-        : item.cancelledAfterApproval?.reason || '原核定項目已取消');
-    return [`【取消】${icon}${u.timeLabel} ${displayTitle}${locPart}`, `🔸異動：${cancelReason}`].join('\n');
+        (item.cancelledAfterApproval?.movedToDate
+          ? `已改期移至 ${dayjs(item.cancelledAfterApproval.movedToDate).format('MM/DD')}`
+          : item.cancelledAfterApproval?.reason || '原核定項目已取消')
+    );
+    const cancelledLines = [`${leadPrefix} ${u.timeLabel} 【取消】${displayTitle}`];
+    if (has(locText)) cancelledLines.push(`地點：${locText}`);
+    cancelledLines.push(`異動：${cancelReason}`);
+    return cancelledLines.join('\n');
   }
 
   if (item.rawTextOverride && item.rawTextOverride.trim()) {
     const cleanedRaw = item.rawTextOverride
       .trim()
-      .replace(/^\d{1,2}\s*[.、．)）]\s*/, '');
-    const out = tagPrefix ? `${tagPrefix}${cleanedRaw}` : cleanedRaw;
-    if (effectiveTag === 'UPDATED' && options.postApprovalChangeNote) {
-      return `${out}\n🔸異動：${options.postApprovalChangeNote}`;
+      .replace(/^\d{1,2}\s*[.、．)）]\s*/, '')
+      .split(/\r?\n/)
+      .map((line) => stripScheduleEmojis(line).replace(/\s+$/, ''))
+      .join('\n')
+      .trim();
+    const withoutDupDate = itemShortDate
+      ? cleanedRaw.replace(new RegExp(`^${itemShortDate.replace('/', '\\/')}\\s+`), '')
+      : cleanedRaw;
+    const out = `${leadPrefix} ${tagPrefix}${withoutDupDate}`;
+    if (effectiveTag === 'UPDATED' && has(options.postApprovalChangeNote)) {
+      return `${out}\n異動：${cleanText(options.postApprovalChangeNote)}`;
     }
     return out;
   }
 
   const lines: string[] = [];
-  const listText = (arr: string[]) => arr.map((x) => x.trim()).filter(has).join('、');
+  const listText = (arr: string[]) => arr.map(cleanText).filter(has).join('、');
 
-  lines.push(`${tagPrefix}${icon}${u.timeLabel} ${displayTitle}${locPart}`);
+  lines.push(`${leadPrefix} ${u.timeLabel} ${tagPrefix}${displayTitle}`);
   if (effectiveTag === 'UPDATED' && has(options.postApprovalChangeNote)) {
-    lines.push(`🔸異動：${(options.postApprovalChangeNote || '').trim()}`);
+    lines.push(`異動：${cleanText(options.postApprovalChangeNote)}`);
   }
-  if (has(u.host)) lines.push(`🎖主持長官：${u.host.trim()}`);
+  if (has(locText)) lines.push(`地點：${locText}`);
+  if (has(u.host)) lines.push(`主持長官：${cleanText(u.host)}`);
 
-  let convenor = u.convenorName.trim();
+  let convenor = cleanText(u.convenorName);
   if (has(convenor)) {
-    if (has(u.convenorUnit) && !convenor.includes(u.convenorUnit.trim())) convenor = `${u.convenorUnit.trim()} ${convenor}`;
-    if (options.includePhone && u.convenorPhone) convenor += `（📞${u.convenorPhone}）`;
-    lines.push(`👤承辦人：${convenor}`);
+    const unit = cleanText(u.convenorUnit);
+    if (has(unit) && !convenor.includes(unit)) convenor = `${unit} ${convenor}`;
+    if (options.includePhone && u.convenorPhone) convenor += `（${cleanText(u.convenorPhone)}）`;
+    lines.push(`承辦人：${convenor}`);
   }
   const attendeesText = listText(u.attendees);
-  if (attendeesText) lines.push(`👥與會人員：${attendeesText}`);
+  if (attendeesText) lines.push(`與會人員：${attendeesText}`);
   const carryText = listText(u.carryItems);
-  if (carryText) lines.push(`🎒攜帶物品：${carryText}`);
+  if (carryText) lines.push(`攜帶物品：${carryText}`);
 
-  // 🚗派車：只有需要派車才輸出；未確認僅顯示一行暫定，確認後依車型統計台數與原本明細格式
+  // 派車：只有需要派車才輸出；車號待補或未確認顯示單行摘要，確認後依車型統計台數與明細
   if (u.needVehicle) {
-    if (u.vehicleStatus === 'pending' || u.vehicles.length === 0) {
-      lines.push('🚗派車：需要（車輛資料暫定）');
+    if (u.vehicleStatus === 'plate_tbd') {
+      lines.push('派車：需要（車號待補）');
+    } else if (u.vehicleStatus === 'pending' || u.vehicles.length === 0) {
+      lines.push('派車：需要（車輛資料暫定）');
     } else {
-      lines.push(`🚗派車：${formatVehicleSummary(u.vehicles)}`);
+      lines.push(`派車：${cleanText(formatVehicleSummary(u.vehicles))}`);
       for (const v of u.vehicles) {
-        const cmdPhone = options.includePhone && v.commanderPhone ? `(${v.commanderPhone})` : '';
-        const drvPhone = options.includePhone && v.driverPhone ? `(${v.driverPhone})` : '';
+        const cmdPhone = options.includePhone && v.commanderPhone ? `(${cleanText(v.commanderPhone)})` : '';
+        const drvPhone = options.includePhone && v.driverPhone ? `(${cleanText(v.driverPhone)})` : '';
+        const plate = cleanText(v.plate) || '車號待補';
+        const vType = cleanText(v.vehicleType);
+        const unit = cleanText(v.custodianUnit);
+        const cmd = cleanText(v.commander);
+        const drv = cleanText(v.driver);
+        const note = cleanText(v.note);
         const segs = [
-          `${v.icon}${v.plate.trim() || '車號待補'}${has(v.vehicleType) ? `（${(v.vehicleType || '').trim()}）` : ''}`,
-          has(v.custodianUnit) ? v.custodianUnit.trim() : '',
-          has(v.commander) ? `車長：${v.commander.trim()}${cmdPhone}` : '',
-          has(v.driver) ? `駕駛：${v.driver.trim()}${drvPhone}` : '',
-          has(v.note) ? (v.note || '').trim() : '',
+          `${plate}${has(vType) ? `（${vType}）` : ''}`,
+          has(unit) ? unit : '',
+          has(cmd) ? `車長：${cmd}${cmdPhone}` : '',
+          has(drv) ? `駕駛：${drv}${drvPhone}` : '',
+          has(note) ? note : '',
         ].filter(Boolean);
-        lines.push(`　▫️${segs.join('｜')}`);
-        const asm = has(v.assemblyPoint) ? (v.assemblyPoint || '').trim() : '';
-        const dest = has(v.destination) ? (v.destination || '').trim() : '';
-        if (asm && dest) lines.push(`　　🚩集合點：${asm} ➡️ ${dest}`);
-        else if (asm) lines.push(`　　🚩集合點：${asm}`);
-        else if (dest) lines.push(`　　➡️ ${dest}`);
+        lines.push(`　- ${segs.join('｜')}`);
+        const asm = cleanText(v.assemblyPoint);
+        const dest = cleanText(v.destination);
+        if (has(asm) && has(dest)) lines.push(`　　集合點：${asm} → ${dest}`);
+        else if (has(asm)) lines.push(`　　集合點：${asm}`);
+        else if (has(dest)) lines.push(`　　前往：${dest}`);
       }
     }
   }
 
-  // 📝 備註（選填、多行）：有填才輸出，固定放在該筆末尾
+  // 備註（選填、多行）：有填才輸出，固定放在該筆末尾
   const remark = remarkOf(item);
   if (has(remark)) {
-    const rLines = remark.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    rLines.forEach((l, i) => lines.push(i === 0 ? `📝${l}` : `　${l}`));
+    const rLines = remark
+      .split(/\r?\n/)
+      .map((l) => cleanText(l))
+      .filter(Boolean);
+    rLines.forEach((l, i) => lines.push(i === 0 ? `備註：${l}` : `　${l}`));
   }
 
   return lines.join('\n');
@@ -272,12 +301,12 @@ export function formatDailyScheduleToLine(
 
   const headerLines: string[] = [];
   if (approvalView.state === 'approved' && approvalView.approval) {
-    headerLines.push(`🌟${d.format('YYYY/MM/DD')}（${d.format('dd')}）工管表【已核定】`);
+    headerLines.push(`${d.format('YYYY/MM/DD')}（${d.format('dd')}）工管表【已核定】`);
     headerLines.push(
-      `✅最後審核人：${approvalView.approval.approvedByName}（${dayjs(approvalView.approval.approvedAt).format('MM/DD HH:mm')}）`
+      `最後審核人：${stripScheduleEmojis(approvalView.approval.approvedByName).trim()}（${dayjs(approvalView.approval.approvedAt).format('MM/DD HH:mm')}）`
     );
   } else if (approvalView.state === 'renew' && approvalView.approval) {
-    headerLines.push(`🌟${d.format('YYYY/MM/DD')}（${d.format('dd')}）工管表【RENEW】`);
+    headerLines.push(`${d.format('YYYY/MM/DD')}（${d.format('dd')}）工管表【RENEW】`);
     const diffParts = [
       approvalView.newCount > 0 ? `【NEW】新增${approvalView.newCount}` : '',
       approvalView.updatedCount > 0 ? `【更新】修改${approvalView.updatedCount}` : '',
@@ -285,10 +314,10 @@ export function formatDailyScheduleToLine(
       approvalView.reorderedAfterApproval && approvalView.updatedCount === 0 ? '順序調整' : '',
     ].filter(Boolean);
     headerLines.push(
-      `⚠️核定後有異動（原審核人：${approvalView.approval.approvedByName}${diffParts.length ? `｜${diffParts.join('、')}` : ''}）`
+      `核定後有異動（原審核人：${stripScheduleEmojis(approvalView.approval.approvedByName).trim()}${diffParts.length ? `｜${diffParts.join('、')}` : ''}）`
     );
   } else {
-    headerLines.push(`🌟${d.format('YYYY/MM/DD')}（${d.format('dd')}）工管表`);
+    headerLines.push(`${d.format('YYYY/MM/DD')}（${d.format('dd')}）工管表`);
   }
   const header = headerLines.join('\n');
 
@@ -309,9 +338,48 @@ export function formatDailyScheduleToLine(
 
   const body = blocks.length > 0 ? blocks.join('\n\n') : '（本日尚無排定行程）';
 
-  const footer = rosterTextOf(doc, options.compact);
+  const rawFooter = rosterTextOf(doc, options.compact);
+  const footer = rawFooter
+    ? rawFooter
+        .split('\n')
+        .map((line) => stripScheduleEmojis(line).replace(/\s+$/, ''))
+        .join('\n')
+        .trim()
+    : '';
 
   return [header, body, footer].filter(Boolean).join('\n\n');
+}
+
+/**
+ * 多日區間（如 7 日綜整／搜尋結果）轉 LINE 純文字，與單日工管表採用完全相同的四色方塊與去 Emoji 格式。
+ */
+export function formatScheduleRangeToLine(
+  groups: {
+    date: string;
+    items: ScheduleItem[];
+    itemTags?: Record<string, PostApprovalTag>;
+    itemChangeNotes?: Record<string, string>;
+  }[],
+  options: LineFormatOptions = { style: 'detailed', includePhone: false, compact: false }
+): string {
+  const nonEmpty = groups.filter((g) => g.items.length > 0);
+  if (nonEmpty.length === 0) return '';
+  const separator = options.compact ? '\n' : '\n\n';
+  return nonEmpty
+    .map((g) => {
+      const header = `━━ ${dayjs(g.date).format('YYYY/MM/DD（dd）')} ━━`;
+      const body = g.items
+        .map((it) =>
+          formatSingleItemToLine(it, {
+            ...options,
+            postApprovalTag: g.itemTags?.[it.id],
+            postApprovalChangeNote: g.itemChangeNotes?.[it.id],
+          })
+        )
+        .join(separator);
+      return `${header}\n${body}`;
+    })
+    .join('\n\n');
 }
 
 /**
@@ -368,5 +436,5 @@ export function buildAmendmentBulletin(before: ScheduleItem, after: ScheduleItem
     diffs.push(`${newTime}「${afterTitle}」內容與人員配置更新`);
   }
 
-  return `⚠️【${mmdd} 工管表異動通報】原 ${oldTime}「${beforeTitle}」➡️ 異動為：${diffs.join('；')}，請相關單位與人員配合辦理。`;
+  return `【${mmdd} 工管表異動通報】原 ${oldTime}「${beforeTitle}」→ 異動為：${diffs.join('；')}，請相關單位與人員配合辦理。`;
 }

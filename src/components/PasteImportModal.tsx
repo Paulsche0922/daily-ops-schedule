@@ -7,7 +7,11 @@ import { batchSaveDayItems } from '../services/storageService';
 import { getPersonalDictionary } from '../services/personalDictService';
 import type { ScheduleItem } from '../types/schedule';
 import { entryToScheduleItem, parsePastedSchedule, type ParsedEntry } from '../utils/pasteParser';
-import { KIND_META } from '../utils/unified';
+import {
+  detectRoleTiersFromTexts,
+  ROLE_BADGE_META,
+  stripScheduleEmojis,
+} from '../utils/roleBadge';
 
 dayjs.locale('zh-tw');
 
@@ -214,6 +218,9 @@ export const PasteImportModal: React.FC<PasteImportModalProps> = ({
                     const checked = !unchecked.has(e.key);
                     const t = timeText(e);
                     const dup = isDup(e);
+                    const badges = detectRoleTiersFromTexts([e.host, ...e.attendees, e.convenorName]).map(
+                      (tier) => ROLE_BADGE_META[tier]
+                    );
                     return (
                       <li key={e.key}>
                         <label
@@ -227,34 +234,41 @@ export const PasteImportModal: React.FC<PasteImportModalProps> = ({
                             onChange={() => toggle(e.key)}
                             className="mt-1 h-5 w-5 shrink-0 accent-emerald-600"
                           />
-                          <span className="w-[5.5rem] shrink-0 font-mono text-sm font-extrabold">
-                            {t ? (
-                              <span className="text-slate-900">{t}</span>
-                            ) : (
-                              <span className="text-amber-700">
-                                待定
-                                {e.rawTime && (
-                                  <span className="block font-sans text-xs font-semibold">（原文：{e.rawTime}）</span>
-                                )}
-                              </span>
-                            )}
-                          </span>
                           <span className="min-w-0 flex-1 text-sm">
-                            <span className="mr-1 text-xs font-bold text-slate-500">{KIND_META[e.kind].icon}</span>
-                            <span className="font-bold text-slate-900">{e.title}</span>
-                            {dup && <span className="ml-1.5 text-xs font-bold text-rose-700">（工管表已有）</span>}
+                            <span className="flex flex-wrap items-center gap-1.5">
+                              {t ? (
+                                <span className="font-mono text-sm font-extrabold text-slate-900">{t}</span>
+                              ) : (
+                                <span className="font-mono text-sm font-extrabold text-amber-700">
+                                  待定{e.rawTime ? `（原文：${e.rawTime}）` : ''}
+                                </span>
+                              )}
+                              {dup && <span className="text-xs font-bold text-rose-700">（工管表已有）</span>}
+                            </span>
+                            <span className="mt-0.5 block font-bold text-slate-900">
+                              {stripScheduleEmojis(e.title).trim()}
+                              {badges.map((b) => (
+                                <em key={b.tier} className={`ops-role-badge ${b.cls}`}>
+                                  {b.label}
+                                </em>
+                              ))}
+                            </span>
                             {e.locations.length > 0 && (
-                              <span className="block text-xs text-slate-600">📍 {e.locations.join(' → ')}</span>
+                              <span className="block text-xs text-slate-600">
+                                地點：{e.locations.map((x) => stripScheduleEmojis(x).trim()).filter(Boolean).join(' → ')}
+                              </span>
                             )}
                             {(e.host || e.convenorName) && (
                               <span className="block text-xs text-slate-600">
-                                {e.host && `主持：${e.host}`}
+                                {e.host && `主持：${stripScheduleEmojis(e.host).trim()}`}
                                 {e.host && e.convenorName && '｜'}
-                                {e.convenorName && `承辦：${e.convenorName}`}
+                                {e.convenorName && `承辦：${stripScheduleEmojis(e.convenorName).trim()}`}
                               </span>
                             )}
                             {e.remarkLines.length > 0 && (
-                              <span className="block truncate text-xs text-slate-500">📝 {e.remarkLines.join(' ')}</span>
+                              <span className="block truncate text-xs text-slate-500">
+                                備註：{stripScheduleEmojis(e.remarkLines.join(' ')).trim()}
+                              </span>
                             )}
                           </span>
                         </label>

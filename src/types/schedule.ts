@@ -1,7 +1,7 @@
 export type ScheduleStatus = 'open' | 'locked'; // open: 開放填報 | locked: 已核定封存歸檔
 export type ReviewStatus = 'pending' | 'approved' | 'rejected';
 export type ItemKind = 'meeting' | 'task';
-export type VehicleStatus = 'none' | 'pending' | 'confirmed';
+export type VehicleStatus = 'none' | 'pending' | 'plate_tbd' | 'confirmed';
 
 /** ⭐ 常用行程範本（一鍵帶入統一欄位） */
 export interface SavedItemTemplate {
@@ -126,7 +126,7 @@ export interface ScheduleItem {
   attendees?: string[];       // 與會人員
   carryItems?: string[];      // 攜帶物品
   needVehicle?: boolean;      // 是否需要派車（true 時列出 vehicleGroups 車輛）
-  vehicleStatus?: VehicleStatus; // 'none' 不需用車 | 'pending' 需用車・暫定 | 'confirmed' 需用車・已確認
+  vehicleStatus?: VehicleStatus; // 'none' 不需用車 | 'pending' 需用車・暫定 | 'plate_tbd' 車號待補 | 'confirmed' 需用車・已確認
   remark?: string;            // 📝 備註（選填、多行；輸出放在該筆末尾）
   /** 最近一次真正異動紀錄（供網頁高亮顯示異動時間與類型；未改動存檔不寫入） */
   lastChange?: ItemChangeRecord;

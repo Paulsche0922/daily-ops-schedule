@@ -49,7 +49,12 @@ function formatConvenorSnap(s: Pick<ApprovedItemSnapshot, 'convenorUnit' | 'conv
 }
 
 function snapVehicleStatus(s: Pick<ApprovedItemSnapshot, 'needVehicle' | 'vehicleStatus' | 'vehicles'>): VehicleStatus {
-  if (s.vehicleStatus === 'none' || s.vehicleStatus === 'pending' || s.vehicleStatus === 'confirmed') {
+  if (
+    s.vehicleStatus === 'none' ||
+    s.vehicleStatus === 'pending' ||
+    s.vehicleStatus === 'plate_tbd' ||
+    s.vehicleStatus === 'confirmed'
+  ) {
     return s.vehicleStatus;
   }
   if (!s.needVehicle) return 'none';
@@ -59,6 +64,7 @@ function snapVehicleStatus(s: Pick<ApprovedItemSnapshot, 'needVehicle' | 'vehicl
 function formatVehicleSnap(s: Pick<ApprovedItemSnapshot, 'needVehicle' | 'vehicleStatus' | 'vehicles'>): string {
   const status = snapVehicleStatus(s);
   if (status === 'none') return '不派車';
+  if (status === 'plate_tbd') return '需要（車號待補）';
   if (status === 'pending' || !s.vehicles.length) return '需要（車輛資料暫定）';
   return s.vehicles
     .map((v) => `${v.plate || '待補'}${v.vehicleType ? `(${v.vehicleType})` : ''}`)
@@ -110,7 +116,9 @@ export function buildCanonicalSnapshot(item: ScheduleItem): ApprovedItemSnapshot
     attendees,
     carryItems,
     needVehicle: Boolean(u.needVehicle),
-    ...(u.vehicleStatus === 'pending' ? { vehicleStatus: 'pending' as const } : {}),
+    ...(u.vehicleStatus === 'pending' || u.vehicleStatus === 'plate_tbd'
+      ? { vehicleStatus: u.vehicleStatus }
+      : {}),
     vehicles,
     remark: remarkOf(item).trim(),
   };

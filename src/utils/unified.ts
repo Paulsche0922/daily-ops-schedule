@@ -17,13 +17,14 @@ export function hasAnyVehicleData(v: VehicleEntry): boolean {
   );
 }
 
-/** 推斷派車狀態：不需用車 / 需用車・暫定 / 需用車・已確認（向下相容未存 vehicleStatus 的舊資料） */
+/** 推斷派車狀態：不需用車 / 需用車・暫定 / 車號待補 / 需用車・已確認（向下相容未存 vehicleStatus 的舊資料） */
 export function vehicleStatusOf(
   item: Pick<ScheduleItem, 'needVehicle' | 'vehicleStatus' | 'vehicleGroups'>
 ): VehicleStatus {
   if (
     item.vehicleStatus === 'none' ||
     item.vehicleStatus === 'pending' ||
+    item.vehicleStatus === 'plate_tbd' ||
     item.vehicleStatus === 'confirmed'
   ) {
     return item.vehicleStatus;
@@ -303,7 +304,11 @@ export function toUnified(item: ScheduleItem): UnifiedView {
   const vehicles = needVehicle
     ? (item.vehicleGroups || [])
         .flatMap((g) => g.vehicles || [])
-        .filter((v) => (vehicleStatus === 'pending' ? hasAnyVehicleData(v) : Boolean(v.plate?.trim())))
+        .filter((v) =>
+          vehicleStatus === 'pending' || vehicleStatus === 'plate_tbd'
+            ? hasAnyVehicleData(v)
+            : Boolean(v.plate?.trim())
+        )
     : [];
   const carry = Array.isArray(item.carryItems)
     ? item.carryItems

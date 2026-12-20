@@ -43,6 +43,7 @@ export interface ParsedEntry {
   attendees: string[];
   carryItems: string[];
   needVehicle: boolean | null;
+  plateTbd: boolean;
   vehicles: VehicleEntry[];
   remarkLines: string[];
   raw: string[];
@@ -342,7 +343,7 @@ const NUMBERING_RE =
 const BULLET_RE = /^\s*(?:[-•●◆◇■□▪▫★☆✅✔︎➤➢►▶]|[\u{1F539}\u{1F538}\u{25AA}\u{25AB}\u{2B50}][\u{FE0F}]?)\s*/u;
 
 const SKIP_LINE_RE =
-  /^(?:共\s*\d+\s*項|━+|─+|—+|={3,}|-{3,}|\*{3,})|^━━.*━━$|^[-=]{2,}.*[-=]{2,}$/;
+  /^(?:共\s*\d+\s*項|最後審核人[：:]|核定後有異動|━+|─+|—+|={3,}|-{3,}|\*{3,})|^━━.*━━$|^[-=]{2,}.*[-=]{2,}$/;
 const ROSTER_RE = /^(?:留職編組|防衛部戰情中心|留守主官|值日官|戰情中心高勤官|高勤官|指管長)\s*[：:]?/;
 const KIND_TAG_RE = /[【[]\s*(會議|行程|任務|活動)\s*[】\]]/;
 
@@ -381,6 +382,7 @@ function emptyEntry(order: number, date: string, dateFromText: boolean): ParsedE
     attendees: [],
     carryItems: [],
     needVehicle: null,
+    plateTbd: false,
     vehicles: [],
     remarkLines: [],
     raw: [],
@@ -549,8 +551,13 @@ function applySegment(d: Draft, seg: Segment, baseDate: string) {
       break;
     case 'vehicle': {
       const t = v.replace(/\s/g, '');
-      if (/^(不需要|不用|否|無|免|不派|不需)/.test(t)) e.needVehicle = false;
-      else if (t) e.needVehicle = true;
+      if (/^(不需要|不用|否|無|免|不派|不需)/.test(t)) {
+        e.needVehicle = false;
+        e.plateTbd = false;
+      } else if (t) {
+        e.needVehicle = true;
+        if (/車號待補/.test(t)) e.plateTbd = true;
+      }
       const veh = parseVehicleLine(v, e.order);
       if (veh) e.vehicles.push(veh);
       break;
@@ -745,8 +752,13 @@ export function parsePastedSchedule(
       continue;
     }
 
-    // 我們自己的派車明細行「　▫️🚗AB-1234｜甲單位｜車長：…」
-    if (current && /^[▫️▪️\s]*[🚗🚛]/u.test(trimmed) && PLATE_RE.test(trimmed)) {
+    // 我們自己的派車明細行（新格式「- AB-1234｜…」或舊格式「▫️🚗AB-1234｜…」）
+    if (
+      current &&
+      (/^(?:[\u25AB\u25AA\uFE0F\s])*[🚗🚛]/u.test(trimmed) ||
+        (/^[\s\u3000]*[-•・\u25AB\u25AA]\uFE0F?\s*/u.test(line) && (current as Draft).entry.needVehicle)) &&
+      PLATE_RE.test(trimmed)
+    ) {
       const veh = parseVehicleLine(trimmed, (current as Draft).entry.order);
       if (veh) {
         prevVehicleLine = true;
@@ -863,7 +875,7 @@ export function entryToScheduleItem(e: ParsedEntry, sortOrder: number): Schedule
     attendees: e.attendees,
     carryItems: e.carryItems,
     needVehicle: Boolean(e.needVehicle),
-    vehicleStatus: !e.needVehicle ? 'none' : vehicles.length > 0 ? 'confirmed' : 'pending',
+    vehicleStatus: !e.needVehicle ? 'none' : vehicles.length > 0 ? 'confirmed' : e.plateTbd ? 'plate_tbd' : 'pending',
     vehicleGroups: vehicles.length
       ? [{ id: 'vg-main', groupTitle: '', displayStyle: 'inline', vehicles }]
       : [],
