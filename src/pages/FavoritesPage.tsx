@@ -84,6 +84,7 @@ import {
 import { takeFavTargetDate, type FavReturn } from '../utils/favBridge';
 import { parseSavedItemsPaste } from '../utils/savedItemPaste';
 import { createBlankUnifiedItem, KIND_META, nextSortOrder, vehicleStatusOf } from '../utils/unified';
+import { detectRoleTiersFromTexts, ROLE_BADGE_META, stripScheduleEmojis } from '../utils/roleBadge';
 
 type Tab = 'people' | 'vehicles' | 'locations' | 'carry' | 'items';
 
@@ -379,13 +380,14 @@ const Empty: React.FC<{ text: string }> = ({ text }) => (
 );
 
 const SAVED_ITEM_LINE_EXAMPLE = [
-  '📋0750-0820 體重與專案檢測📍醫務室辦公室',
-  '🎖主持長官：少校張大明',
-  '👤承辦人：甲單位 中尉王小明',
-  '👥與會人員：A1、A2、A3組人員',
-  '🎒攜帶物品：攜帶錄影器與腳架*1',
+  '⬛️ 0750-0820 體重與專案檢測',
+  '地點：醫務室辦公室',
+  '主持長官：少校張大明',
+  '承辦人：甲單位 中尉王小明',
+  '與會人員：A1、A2、A3組人員',
+  '攜帶物品：攜帶錄影器與腳架*1',
   '',
-  '📋0600 部隊起床',
+  '⬛️ 0600 部隊起床',
 ].join('\n');
 
 function templateToEditableItem(tpl: SavedItemTemplate): ScheduleItem {
@@ -1238,19 +1240,23 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
               <PasteBox
                 id="fav-paste-saved-items"
                 label="常用行程（直接用 LINE 一鍵複製簡訊格式，可一次貼多筆）"
-                formatRule="📋起訖時間 行程名稱📍地點（與 LINE 一鍵複製簡訊同格式）"
+                formatRule="⬛️ 起訖時間 行程名稱（與 LINE 一鍵複製純文字同格式）"
                 required="行程或會議名稱"
-                ruleNote="直接貼上 LINE 一鍵複製簡訊文字即可（會議開頭可用 📌、時間未定可寫「時間待定」；底下可接 🎖主持長官、👤承辦人、👥與會人員、🎒攜帶物品、🚗派車、📝備註，沒用到的欄位整行省略）"
+                ruleNote="直接貼上 LINE 一鍵複製純文字即可（方塊標記可留可略、時間未定可寫「時間待定」；底下可接 地點、主持長官、承辦人、與會人員、攜帶物品、派車、備註，沒用到的欄位整行省略）"
                 example={SAVED_ITEM_LINE_EXAMPLE}
-                placeholder={'直接貼上 LINE 一鍵複製簡訊格式（可一次貼多筆，空行或下一筆 📋／📌 自動分段）…'}
+                placeholder={'直接貼上 LINE 一鍵複製純文字（可一次貼多筆，空行或下一筆方塊自動分段）…'}
                 parse={(t) => parseSavedItemsPaste(t, dict)}
                 renderRow={(tpl) => {
                   const k = tpl.item.kind ?? 'task';
+                  const badges = detectRoleTiersFromTexts([
+                    tpl.item.host?.rankName,
+                    ...(tpl.item.attendees || []),
+                    tpl.item.convenor?.rankName,
+                  ]).map((tier) => ROLE_BADGE_META[tier]);
                   return (
                     <div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className={`rounded-full px-2 py-0.5 text-xs font-bold ring-1 ${KIND_META[k].badge}`}>
-                          {KIND_META[k].icon}
                           {KIND_META[k].label}
                         </span>
                         <span className="font-mono text-xs font-bold text-slate-600">
@@ -1258,27 +1264,43 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
                             ? `${tpl.item.startTime}${tpl.item.endTime ? `-${tpl.item.endTime}` : ''}`
                             : tpl.item.endTime ? '至' + tpl.item.endTime : '時間待定'}
                         </span>
-                        <strong>{tpl.name}</strong>
+                        <strong>
+                          {stripScheduleEmojis(tpl.name).trim()}
+                          {badges.map((b) => (
+                            <em key={b.tier} className={`ops-role-badge ${b.cls}`}>
+                              {b.label}
+                            </em>
+                          ))}
+                        </strong>
                       </div>
                       <div className="mt-0.5 text-xs text-slate-600">
                         {[
-                          (tpl.item.locations || []).join(tpl.item.routeMode === 'route' ? ' ➡️ ' : '、'),
-                          tpl.item.host?.rankName ? `主持：${tpl.item.host.rankName}` : '',
+                          (tpl.item.locations || [])
+                            .map((x) => stripScheduleEmojis(x).trim())
+                            .filter(Boolean)
+                            .join(tpl.item.routeMode === 'route' ? ' → ' : '、'),
+                          tpl.item.host?.rankName ? `主持：${stripScheduleEmojis(tpl.item.host.rankName).trim()}` : '',
                           tpl.item.convenor?.rankName
-                            ? `承辦：${tpl.item.convenor.unit ? `${tpl.item.convenor.unit} ` : ''}${tpl.item.convenor.rankName}`
+                            ? `承辦：${tpl.item.convenor.unit ? `${stripScheduleEmojis(tpl.item.convenor.unit).trim()} ` : ''}${stripScheduleEmojis(tpl.item.convenor.rankName).trim()}`
                             : '',
-                          tpl.item.attendees?.length ? `與會：${tpl.item.attendees.join('、')}` : '',
-                          tpl.item.carryItems?.length ? `物品：${tpl.item.carryItems.join('、')}` : '',
-                          tpl.item.needVehicle
-                            ? vehicleStatusOf({
-                                needVehicle: tpl.item.needVehicle,
-                                vehicleStatus: tpl.item.vehicleStatus,
-                                vehicleGroups: tpl.item.vehicleGroups || [],
-                              }) === 'pending'
-                              ? '🚗派車暫定'
-                              : '🚗含派車'
+                          tpl.item.attendees?.length
+                            ? `與會：${tpl.item.attendees.map((x) => stripScheduleEmojis(x).trim()).filter(Boolean).join('、')}`
                             : '',
-                          tpl.item.remark ? `📝${tpl.item.remark}` : '',
+                          tpl.item.carryItems?.length
+                            ? `物品：${tpl.item.carryItems.map((x) => stripScheduleEmojis(x).trim()).filter(Boolean).join('、')}`
+                            : '',
+                          (() => {
+                            if (!tpl.item.needVehicle) return '';
+                            const vs = vehicleStatusOf({
+                              needVehicle: tpl.item.needVehicle,
+                              vehicleStatus: tpl.item.vehicleStatus,
+                              vehicleGroups: tpl.item.vehicleGroups || [],
+                            });
+                            if (vs === 'plate_tbd') return '派車：車號待補';
+                            if (vs === 'pending') return '派車：暫定';
+                            return '含派車';
+                          })(),
+                          tpl.item.remark ? `備註：${stripScheduleEmojis(tpl.item.remark).trim()}` : '',
                         ]
                           .filter(Boolean)
                           .join('｜')}
@@ -1396,6 +1418,11 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
                     <ul className="space-y-1.5">
                       {sortedSavedItems.map((t) => {
                         const k = t.item.kind ?? 'task';
+                        const badges = detectRoleTiersFromTexts([
+                          t.item.host?.rankName,
+                          ...(t.item.attendees || []),
+                          t.item.convenor?.rankName,
+                        ]).map((tier) => ROLE_BADGE_META[tier]);
                         const timeLabel = t.item.startTime
                           ? `${t.item.startTime}${t.item.endTime ? `-${t.item.endTime}` : ''}`
                           : t.item.endTime ? '至' + t.item.endTime : '時間待定';
@@ -1409,7 +1436,7 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
                               setEditingTpl({
                                 templateId: t.id,
                                 item: templateToEditableItem(t),
-                                modalTitle: `✏️ 編輯常用行程「${t.name}」`,
+                                modalTitle: `編輯常用行程「${stripScheduleEmojis(t.name).trim()}」`,
                               })
                             }
                             onDelete={() => removeSavedItem(t.id)}
@@ -1423,28 +1450,45 @@ export const FavoritesPage: React.FC<FavoritesPageProps> = ({
                                 {timeLabel}
                               </span>
                               <span className={`rounded-full px-2 py-0.5 text-xs font-bold ring-1 ${KIND_META[k].badge}`}>
-                                {KIND_META[k].icon}
                                 {KIND_META[k].label}
                               </span>
-                              <strong>{t.name}</strong>
+                              <strong>
+                                {stripScheduleEmojis(t.name).trim()}
+                                {badges.map((b) => (
+                                  <em key={b.tier} className={`ops-role-badge ${b.cls}`}>
+                                    {b.label}
+                                  </em>
+                                ))}
+                              </strong>
                             </div>
                             <div className="mt-0.5 text-xs text-slate-600">
                               {[
-                                (t.item.locations || []).join(t.item.routeMode === 'route' ? ' ➡️ ' : '、'),
-                                t.item.host?.rankName ? `主持：${t.item.host.rankName}` : '',
-                                t.item.convenor?.rankName ? `承辦：${t.item.convenor.rankName}` : '',
-                                t.item.attendees?.length ? `與會：${t.item.attendees.join('、')}` : '',
-                                t.item.carryItems?.length ? `物品：${t.item.carryItems.join('、')}` : '',
-                                t.item.needVehicle
-                                  ? vehicleStatusOf({
-                                      needVehicle: t.item.needVehicle,
-                                      vehicleStatus: t.item.vehicleStatus,
-                                      vehicleGroups: t.item.vehicleGroups || [],
-                                    }) === 'pending'
-                                    ? '🚗派車暫定'
-                                    : '🚗需派車'
+                                (t.item.locations || [])
+                                  .map((x) => stripScheduleEmojis(x).trim())
+                                  .filter(Boolean)
+                                  .join(t.item.routeMode === 'route' ? ' → ' : '、'),
+                                t.item.host?.rankName ? `主持：${stripScheduleEmojis(t.item.host.rankName).trim()}` : '',
+                                t.item.convenor?.rankName
+                                  ? `承辦：${stripScheduleEmojis(t.item.convenor.rankName).trim()}`
                                   : '',
-                                t.item.remark ? `📝${t.item.remark}` : '',
+                                t.item.attendees?.length
+                                  ? `與會：${t.item.attendees.map((x) => stripScheduleEmojis(x).trim()).filter(Boolean).join('、')}`
+                                  : '',
+                                t.item.carryItems?.length
+                                  ? `物品：${t.item.carryItems.map((x) => stripScheduleEmojis(x).trim()).filter(Boolean).join('、')}`
+                                  : '',
+                                (() => {
+                                  if (!t.item.needVehicle) return '';
+                                  const vs = vehicleStatusOf({
+                                    needVehicle: t.item.needVehicle,
+                                    vehicleStatus: t.item.vehicleStatus,
+                                    vehicleGroups: t.item.vehicleGroups || [],
+                                  });
+                                  if (vs === 'plate_tbd') return '派車：車號待補';
+                                  if (vs === 'pending') return '派車：暫定';
+                                  return '需派車';
+                                })(),
+                                t.item.remark ? `備註：${stripScheduleEmojis(t.item.remark).trim()}` : '',
                               ]
                                 .filter(Boolean)
                                 .join('｜')}

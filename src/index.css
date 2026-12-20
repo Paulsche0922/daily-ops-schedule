@@ -202,11 +202,27 @@ html.reorder-dragging {
 .ops-menu button { padding:12px 6px; font-weight:700; border-bottom:1px solid #dce5eb; }
 .ops-menu small,.ops-entry small { display:block; font-weight:400; margin-top:4px; }
 .ops-entry { display:flex; align-items:center; gap:8px; min-height:52px; padding:8px 12px; font-weight:700; border-left:4px solid #15a587; }
-.ops-entry span { flex:1; min-width:0; }
+.ops-entry > span { flex:1; min-width:0; }
 .ops-entry strong { font-variant-numeric:tabular-nums; max-width:36%; }
 .ops-entry b { font-size:12px; }
 .ops-entry svg { flex:none; }
-[data-post-approval-tag="CANCELLED"] .ops-entry span { text-decoration:line-through; }
+.ops-role-badge {
+  display:inline-flex;
+  align-items:center;
+  vertical-align:middle;
+  margin:2px 0 2px 5px;
+  padding:1px 7px;
+  border-radius:9999px;
+  font-size:11px;
+  font-style:normal;
+  font-weight:800;
+  line-height:1.45;
+  white-space:nowrap;
+  text-decoration:none;
+}
+[data-density="roomy"] .ops-role-badge { font-size:12px; padding:2px 8px; }
+.ops-range-bar { display:flex; justify-content:flex-end; margin-top:8px; }
+[data-post-approval-tag="CANCELLED"] .ops-entry > span { text-decoration:line-through; }
 [data-density="compact"] .ops-place { display:none; }
 [data-density="roomy"] .ops-entry { font-size:18px; padding:16px 12px; }
 .ops-range input { display:block; width:100%; padding:8px; border:1px solid #cfdbe4; border-radius:10px; }
@@ -236,7 +252,7 @@ html.reorder-dragging {
 }
 @media screen and (max-width:360px) {
   .ops-dates { grid-template-columns:minmax(0,1fr); }
-  .ops-bar,.ops-bar button { font-size:13px; padding-inline:4px; }
+  .ops-bar,.ops-bar button { font-size:12px; padding-inline:4px; }
   .ops-head label { font-size:14px; }
   .ops-entry { gap:5px; }
 }

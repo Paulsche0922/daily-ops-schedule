@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import dayjs from 'dayjs';
-import { ChevronRight } from 'lucide-react';
+import { Check, ChevronRight, Copy } from 'lucide-react';
 import { fetchDailyScheduleDoc, fetchDailyScheduleItems } from '../services/storageService';
+import { copyText } from '../utils/clipboard';
 import { computeDayApprovalView } from '../utils/scheduleDiff';
-import { formatLocationsSmart, stripDuplicateLeadingTime } from '../utils/lineFormatter';
+import { formatLocationsSmart, formatScheduleRangeToLine, stripDuplicateLeadingTime } from '../utils/lineFormatter';
+import { roleBadgesOf, stripScheduleEmojis } from '../utils/roleBadge';
 import { remarkOf, toUnified } from '../utils/unified';
 
 type Day = { date: string; view: ReturnType<typeof computeDayApprovalView> };
@@ -19,6 +21,7 @@ export function ScheduleRange({ date, search, onJump }: Props) {
   const [to, setTo] = useState(dayjs(date).add(6, 'day').format('YYYY-MM-DD'));
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<{ key: string; days: Day[]; error?: string }>();
+  const [copied, setCopied] = useState(false);
   const key = from + '/' + to;
   const days = result?.key === key ? result.days : [];
   const status = result?.key === key ? result.error : '讀取中…';
@@ -52,6 +55,25 @@ export function ScheduleRange({ date, search, onJump }: Props) {
       [item.title, ...toUnified(item).locations, remarkOf(item)].some(s => s?.toLowerCase().includes(term)))
   })).filter(group => !search || group.rows.length);
 
+  const nonEmptyGroups = groups.filter((g) => g.rows.length > 0);
+  const handleCopyRange = async () => {
+    const text = formatScheduleRangeToLine(
+      nonEmptyGroups.map((g) => ({
+        date: g.day,
+        items: g.rows,
+        itemTags: g.view.itemTags,
+        itemChangeNotes: g.view.itemChangeNotes,
+      })),
+      { includePhone: false, compact: false }
+    );
+    if (!text) return;
+    const ok = await copyText(text);
+    if (ok) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
   return <div className="ops-range">
     {search && <>
       <input type="search" aria-label="搜尋關鍵字" placeholder="標題、地點或備註"
@@ -69,16 +91,38 @@ export function ScheduleRange({ date, search, onJump }: Props) {
       </details>
       <small>{from} ～ {to}</small>
     </>}
+    {nonEmptyGroups.length > 0 && (
+      <div className="ops-range-bar">
+        <button
+          type="button"
+          onClick={() => void handleCopyRange()}
+          className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700"
+        >
+          {copied ? <Check className="h-4 w-4" aria-hidden="true" /> : <Copy className="h-4 w-4" aria-hidden="true" />}
+          {copied ? '已複製 LINE' : '一鍵複製 LINE'}
+        </button>
+      </div>
+    )}
     <p role="status">{!valid ? '請選擇 1 至 31 天' : !enabled ? '輸入關鍵字搜尋' : status || (!groups.length ? '查無行程' : '')}</p>
     {groups.map(({ day, view, rows }) => <section key={day}>
       <h2>{dayjs(day).format('M 月 D 日（週dd）')} · {rows.length} 筆</h2>
       {rows.map(item => {
         const u = toUnified(item);
         const tag = view.itemTags[item.id];
-        return <button key={item.id} className="ops-entry" onClick={() => onJump(day, item.id)}>
+        const roleBadges = roleBadgesOf(item);
+        const cleanTitleRaw = stripScheduleEmojis(item.title || '').trim();
+        const titleText = stripDuplicateLeadingTime(cleanTitleRaw, u.startTime, u.endTime) || cleanTitleRaw;
+        const locText = stripScheduleEmojis(
+          formatLocationsSmart(u.locations, item.routeMode === 'route' ? ' → ' : '、')
+        ).trim();
+        return <button key={item.id} className="ops-entry" data-role-tiers={roleBadges.length ? roleBadges.map((b) => b.tier).join(',') : undefined} onClick={() => onJump(day, item.id)}>
           <strong>{u.timeLabel}</strong>
-          <span>{stripDuplicateLeadingTime(item.title, u.startTime, u.endTime) || item.title}
-            <small className={search ? '' : 'ops-place'}>{formatLocationsSmart(u.locations, '、') || '未填地點'}</small>
+          <span>
+            {titleText}
+            {roleBadges.map((badge) => (
+              <em key={badge.tier} className={`ops-role-badge ${badge.cls}`}>{badge.label}</em>
+            ))}
+            <small className={search ? '' : 'ops-place'}>{locText || '未填地點'}</small>
           </span>
           {tag && <b>{tag === 'CANCELLED' ? '取消' : tag === 'UPDATED' ? '更新' : 'NEW'}</b>}
           <ChevronRight size={16} />

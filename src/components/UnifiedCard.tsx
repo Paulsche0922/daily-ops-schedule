@@ -17,6 +17,7 @@ import {
 import type { ItemChangeRecord, PostApprovalTag, ScheduleItem } from '../types/schedule';
 import { copyText } from '../utils/clipboard';
 import { formatLocationsSmart, formatSingleItemToLine, stripDuplicateLeadingTime } from '../utils/lineFormatter';
+import { roleBadgesOf, stripScheduleEmojis } from '../utils/roleBadge';
 import {
   parseTimeInput,
   KIND_META,
@@ -75,17 +76,13 @@ interface UnifiedCardProps {
   onRestoreCancelled?: (item: ScheduleItem) => void | Promise<void>;
 }
 
-const Row: React.FC<{ label: string; icon: string; children: React.ReactNode; muted?: boolean }> = ({
+const Row: React.FC<{ label: string; children: React.ReactNode; muted?: boolean }> = ({
   label,
-  icon,
   children,
   muted,
 }) => (
-  <div className="grid grid-cols-[6.5rem_1fr] gap-2 border-t border-slate-100 py-1.5 first:border-t-0">
-    <dt className="text-sm font-bold text-slate-500">
-      <span aria-hidden="true">{icon}</span>
-      {label}
-    </dt>
+  <div className="grid grid-cols-[5.5rem_1fr] gap-2 border-t border-slate-100 py-1.5 first:border-t-0">
+    <dt className="text-sm font-bold text-slate-500">{label}</dt>
     <dd className={`min-w-0 break-words text-sm ${muted ? 'text-slate-400' : 'font-semibold text-slate-900'}`}>
       {children}
     </dd>
@@ -135,13 +132,18 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   const isInverted = highlighted && !(selectMode && selected);
 
   const u = toUnified(item);
-  const remark = remarkOf(item);
+  const roleBadges = roleBadgesOf(item);
+  const remark = stripScheduleEmojis(remarkOf(item)).trim();
   const showStart = pendingTime ? pendingTime.startTime : u.startTime;
   const showTbd = pendingTime ? pendingTime.isTBD : !u.startTime && !u.endTime;
   const meta = KIND_META[u.kind];
   const [copied, setCopied] = useState(false);
-  const locText = formatLocationsSmart(u.locations, item.routeMode === 'route' ? ' ➡️ ' : '、');
-  const displayTitle = stripDuplicateLeadingTime(item.title, showStart, u.endTime) || item.title.trim() || '（未填名稱）';
+  const locText = stripScheduleEmojis(
+    formatLocationsSmart(u.locations, item.routeMode === 'route' ? ' → ' : '、')
+  ).trim();
+  const cleanTitleRaw = stripScheduleEmojis(item.title || '').trim();
+  const displayTitle =
+    stripDuplicateLeadingTime(cleanTitleRaw, showStart, u.endTime) || cleanTitleRaw || '（未填名稱）';
 
   const compactTimeText = pendingTime
     ? pendingTime.isTBD || !pendingTime.startTime
@@ -209,6 +211,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
       data-highlighted={highlighted ? 'true' : undefined}
       data-inverted={isInverted ? 'true' : undefined}
       data-post-approval-tag={effectiveTag || undefined}
+      data-role-tiers={roleBadges.length ? roleBadges.map((b) => b.tier).join(',') : undefined}
       aria-label={`${
         effectiveTag === 'NEW'
           ? '【NEW】'
@@ -217,12 +220,25 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             : effectiveTag === 'CANCELLED'
               ? '【取消】'
               : ''
-      }${compactTimeText} ${displayTitle}`}
+      }${compactTimeText} ${displayTitle}${
+        roleBadges.length ? ` ${roleBadges.map((b) => b.label).join('、')}` : ''
+      }`}
       className={`overflow-hidden rounded-2xl border shadow-card transition print:break-inside-avoid print:bg-white print:shadow-none ${cardHighlightClass}`}
     >
       {simple && <button type="button" className="ops-entry print:hidden" aria-expanded={isExpanded} aria-controls={detailsId} onClick={toggleExpand}>
         <strong>{compactTimeText}</strong>
-        <span>{displayTitle}<small className="ops-place">{locText || '未填地點'}</small></span>
+        <span>
+          {displayTitle}
+          {roleBadges.map((badge) => (
+            <em
+              key={badge.tier}
+              className={`ops-role-badge ${isInverted ? badge.invertedCls : badge.cls}`}
+            >
+              {badge.label}
+            </em>
+          ))}
+          <small className="ops-place">{locText || '未填地點'}</small>
+        </span>
         {effectiveTag && <b>{effectiveTag === 'NEW' ? 'NEW' : effectiveTag === 'UPDATED' ? '更新' : '取消'}</b>}
         {isExpanded ? <ChevronUp size={16}/> : <ChevronDown size={16}/>}
       </button>}
@@ -291,7 +307,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
                   : meta.badge
               }`}
             >
-              {meta.icon} {meta.label}
+              {meta.label}
             </span>
           </div>
           <h3
@@ -300,6 +316,18 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             } ${isCancelled ? 'line-through decoration-rose-400 decoration-2 opacity-90' : ''}`}
           >
             {displayTitle}
+            {roleBadges.map((badge) => (
+              <em
+                key={badge.tier}
+                className={`ops-role-badge ${
+                  isInverted
+                    ? `${badge.invertedCls} print:bg-white print:text-slate-900 print:ring-slate-400`
+                    : badge.cls
+                }`}
+              >
+                {badge.label}
+              </em>
+            ))}
           </h3>
         </div>
 
@@ -333,7 +361,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
       {pendingTime && (
         <div className="border-t border-amber-300 bg-amber-50 px-3 py-2.5 print:hidden">
           <p className="text-sm font-extrabold text-amber-950">
-            🕘 移動後的新時間（原：{pendingTime.originalLabel}）
+            移動後的新時間（原：{pendingTime.originalLabel}）
           </p>
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
             <label htmlFor={`pt-${item.id}`} className="visually-hidden">
@@ -379,7 +407,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
       >
         {isCancelled && (
           <div className="mb-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-extrabold text-rose-950">
-            🚫 此項目於核定後取消
+            此項目於核定後取消
             {postApprovalChangeNote || item.cancelledAfterApproval?.reason
               ? `：${postApprovalChangeNote || item.cancelledAfterApproval?.reason}`
               : ''}
@@ -389,26 +417,28 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
 
         {!isCancelled && effectiveTag === 'UPDATED' && postApprovalChangeNote && (
           <div className="mb-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-extrabold text-amber-950">
-            🔸 核定後更新：{postApprovalChangeNote}
+            核定後更新：{postApprovalChangeNote}
           </div>
         )}
 
         <dl>
-          <Row icon="🕘" label="時間">
+          <Row label="時間">
             <span className="font-mono">{u.timeLabel}</span>
           </Row>
-          <Row icon="📍" label="地點" muted={!locText}>
+          <Row label="地點" muted={!locText}>
             {locText || '未填'}
           </Row>
-          <Row icon="🎖" label="主持長官" muted={!u.host}>
-            {u.host || '無'}
+          <Row label="主持長官" muted={!u.host}>
+            {stripScheduleEmojis(u.host).trim() || '無'}
           </Row>
-          <Row icon="👤" label="承辦人" muted={!u.convenorName}>
+          <Row label="承辦人" muted={!u.convenorName}>
             {u.convenorName ? (
               <span className="inline-flex flex-wrap items-center gap-1.5">
                 <span>
-                  {u.convenorUnit && !u.convenorName.includes(u.convenorUnit) ? `${u.convenorUnit} ` : ''}
-                  {u.convenorName}
+                  {u.convenorUnit && !u.convenorName.includes(u.convenorUnit)
+                    ? `${stripScheduleEmojis(u.convenorUnit).trim()} `
+                    : ''}
+                  {stripScheduleEmojis(u.convenorName).trim()}
                 </span>
                 {u.convenorPhone && (
                   <a
@@ -424,34 +454,35 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
               '未填'
             )}
           </Row>
-          <Row icon="👥" label="與會人員" muted={u.attendees.length === 0}>
-            {u.attendees.length ? u.attendees.join('、') : '無'}
+          <Row label="與會人員" muted={u.attendees.length === 0}>
+            {u.attendees.length ? u.attendees.map((x) => stripScheduleEmojis(x).trim()).filter(Boolean).join('、') : '無'}
           </Row>
-          <Row icon="🎒" label="攜帶物品" muted={u.carryItems.length === 0}>
-            {u.carryItems.length ? u.carryItems.join('、') : '無'}
+          <Row label="攜帶物品" muted={u.carryItems.length === 0}>
+            {u.carryItems.length ? u.carryItems.map((x) => stripScheduleEmojis(x).trim()).filter(Boolean).join('、') : '無'}
           </Row>
-          <Row icon="🚗" label="派車" muted={!u.needVehicle}>
+          <Row label="派車" muted={!u.needVehicle}>
             {!u.needVehicle ? (
               '不需要'
+            ) : u.vehicleStatus === 'plate_tbd' ? (
+              '需要（車號待補）'
             ) : u.vehicleStatus === 'pending' || u.vehicles.length === 0 ? (
               '需要（車輛資料暫定）'
             ) : (
               <ul className="space-y-0.5">
                 {u.vehicles.map((v) => (
                   <li key={v.id}>
-                    <span className="font-mono">
-                      {v.icon}
-                      {v.plate}
-                    </span>
-                    {v.vehicleType ? `（${v.vehicleType}）` : ''}
-                    {v.custodianUnit ? `｜${v.custodianUnit}` : ''}
-                    {v.commander ? `｜車長 ${v.commander}` : ''}
-                    {v.driver ? `｜駕駛 ${v.driver}` : ''}
+                    <span className="font-mono">{v.plate}</span>
+                    {v.vehicleType ? `（${stripScheduleEmojis(v.vehicleType).trim()}）` : ''}
+                    {v.custodianUnit ? `｜${stripScheduleEmojis(v.custodianUnit).trim()}` : ''}
+                    {v.commander ? `｜車長 ${stripScheduleEmojis(v.commander).trim()}` : ''}
+                    {v.driver ? `｜駕駛 ${stripScheduleEmojis(v.driver).trim()}` : ''}
                     {v.assemblyPoint || v.destination ? (
                       <span className="block text-slate-600">
-                        {v.assemblyPoint ? `🚩集合點：${v.assemblyPoint}` : ''}
-                        {v.assemblyPoint && v.destination ? ' ' : ''}
-                        {v.destination ? `➡️ ${v.destination}` : ''}
+                        {v.assemblyPoint ? `集合點：${stripScheduleEmojis(v.assemblyPoint).trim()}` : ''}
+                        {v.assemblyPoint && v.destination ? ' → ' : ''}
+                        {v.destination
+                          ? `${v.assemblyPoint ? '' : '前往：'}${stripScheduleEmojis(v.destination).trim()}`
+                          : ''}
                       </span>
                     ) : null}
                   </li>
@@ -460,7 +491,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             )}
           </Row>
           {historyList.length > 0 && (
-            <Row icon="🕓" label="修改歷程">
+            <Row label="修改歷程">
               <div className="print:hidden">
                 <button
                   type="button"
@@ -498,7 +529,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
 
         {remark && (
           <div className="mt-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-sm text-amber-950">
-            <span className="font-bold">📝 備註：</span>
+            <span className="font-bold">備註：</span>
             <span className="whitespace-pre-wrap break-words">{remark}</span>
           </div>
         )}
@@ -507,7 +538,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
         {!isCancelled && onMoveToSection && currentSection && (
           <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-2.5 print:hidden">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-extrabold text-slate-600">↕️ 移到時段</span>
+              <span className="text-xs font-extrabold text-slate-600">移到時段</span>
               {onStepOrder && (
                 <div className="flex items-center gap-1.5">
                   <button
@@ -562,11 +593,11 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
           <button
             type="button"
             onClick={handleCopy}
-            aria-label={`複製「${item.title}」LINE 文字`}
+            aria-label={`一鍵複製「${displayTitle}」LINE 文字`}
             className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-slate-900 px-3 text-sm font-bold text-white hover:bg-slate-800"
           >
             {copied ? <Check className="h-4 w-4" aria-hidden="true" /> : <Copy className="h-4 w-4" aria-hidden="true" />}
-            {copied ? '已複製' : '複製'}
+            {copied ? '已複製 LINE' : '複製 LINE'}
           </button>
           {isCancelled ? (
             onRestoreCancelled && (

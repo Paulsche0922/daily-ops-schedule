@@ -253,7 +253,7 @@ export const RosterPanel: React.FC<{
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 aria-describedby="roster-paste-hint"
-                placeholder={'例：\n🌟留職編組\n留守主官：副營長\n值日官：上尉王小明\n\n🌟戰情中心\n高勤官：少校李大華｜指管長：上士陳小強'}
+                placeholder={'例：\n留職編組\n留守主官：副營長\n值日官：上尉王小明\n\n戰情中心\n高勤官：少校李大華｜指管長：上士陳小強'}
                 className="min-h-[180px] w-full rounded-xl border border-slate-400 bg-white p-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400"
               />
 

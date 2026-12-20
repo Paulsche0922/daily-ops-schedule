@@ -62,6 +62,7 @@ import type { DailyScheduleDoc, ItemChangeRecord, ScheduleItem } from '../types/
 import { copyText, downloadText, shareText } from '../utils/clipboard';
 import { setFavTargetDate, type FavReturn } from '../utils/favBridge';
 import { formatDailyScheduleToLine, formatLocationsSmart, stripDuplicateLeadingTime } from '../utils/lineFormatter';
+import { roleBadgesOf, stripScheduleEmojis } from '../utils/roleBadge';
 import {
   buildEditChangeRecord,
   computeDayApprovalView,
@@ -124,6 +125,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   const [keyword, setKeyword] = useState('');
   const [includePhone, setIncludePhone] = useState(false);
   const [exportMsg, setExportMsg] = useState('');
+  const [copiedAll, setCopiedAll] = useState(false);
   const [editing, setEditing] = useState<ScheduleItem | null>(null);
   const [editorTitle, setEditorTitle] = useState('');
   const [showLinePreview, setShowLinePreview] = useState(false);
@@ -267,7 +269,11 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         u.convenorName,
         u.attendees.join(' '),
         u.carryItems.join(' '),
-        u.vehicleStatus === 'pending' ? '派車 暫定 車輛資料暫定' : '',
+        u.vehicleStatus === 'plate_tbd'
+          ? '派車 車號待補'
+          : u.vehicleStatus === 'pending'
+            ? '派車 暫定 車輛資料暫定'
+            : '',
         ...u.vehicles.map((v) => `${v.plate} ${v.commander} ${v.driver}`),
       ]
         .join(' ')
@@ -329,7 +335,14 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
   };
 
   const handleCopyAll = async () => {
-    flash((await copyText(fullText)) ? `✅ 已複製 ${exportItems.length} 項工管表，可直接貼到 LINE` : '❌ 複製失敗，請長按下方預覽文字手動複製');
+    const ok = await copyText(fullText);
+    if (ok) {
+      setCopiedAll(true);
+      window.setTimeout(() => setCopiedAll(false), 2000);
+      flash(`已複製 ${exportItems.length} 項工管表，可直接貼到 LINE`);
+    } else {
+      flash('複製失敗，請長按下方預覽文字手動複製');
+    }
   };
   const handleShare = async () => {
     const r = await shareText(`${dayjs(selectedDate).format('MM/DD')} 工管表`, fullText);
@@ -843,8 +856,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
 
   const filterBtns: { id: KindFilter; label: string }[] = [
     { id: 'all', label: `全部 ${displayItems.length}` },
-    { id: 'meeting', label: `📌 會議 ${meetingCount}` },
-    { id: 'task', label: `📋 行程 ${displayItems.length - meetingCount}` },
+    { id: 'meeting', label: `會議 ${meetingCount}` },
+    { id: 'task', label: `行程 ${displayItems.length - meetingCount}` },
   ];
 
   const latestUndo = undoBatches[0] || null;
@@ -904,7 +917,9 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
         {week ? <span>選行程回到日表</span> : <>
           <span>{approvalView.state === 'renew' ? 'RENEW' : approvalView.state === 'approved' ? '已核定' : '待核定'}</span>
           {approvalView.state !== 'approved' && <button onClick={handleRequestApprove} disabled={!dailyDoc || dailyDoc.date !== selectedDate}>核定</button>}
-          <button onClick={handleCopyAll} disabled={!dailyDoc || dailyDoc.date !== selectedDate}>複製 LINE</button>
+          <button onClick={handleCopyAll} disabled={!dailyDoc || dailyDoc.date !== selectedDate}>
+            {copiedAll ? '已複製' : '一鍵複製 LINE'}
+          </button>
           <button aria-expanded={more} onClick={() => { setMore(!more); window.scrollTo({top:0}); }}>更多</button>
         </>}
         <button onClick={() => setSheet('add')}><Plus size={16}/>新增</button>
@@ -949,7 +964,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
             className="col-span-2 inline-flex min-h-[52px] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-slate-950 hover:bg-emerald-400 sm:col-span-1"
           >
             <Copy className="h-5 w-5" aria-hidden="true" />
-            一鍵複製 LINE
+            {copiedAll ? '已複製 LINE' : '一鍵複製 LINE'}
           </button>
           <button
             type="button"
@@ -1295,7 +1310,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                             </span>
                             {' — '}
                             <strong>
-                              {KIND_META[dep.kind].icon} {dep.timeLabel} {dep.title}
+                              {dep.timeLabel} {stripScheduleEmojis(dep.title).trim()}
                             </strong>{' '}
                             <span className="inline-flex items-center gap-0.5 text-emerald-800">
                               <ArrowRight className="h-3 w-3" aria-hidden="true" />
@@ -1934,8 +1949,13 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
               {deleteModal.items.map((it) => {
                 const u = toUnified(it);
                 const meta = KIND_META[u.kind];
-                const loc = formatLocationsSmart(u.locations, it.routeMode === 'route' ? ' ➡️ ' : '、');
-                const cleanTitle = stripDuplicateLeadingTime(it.title, it.startTime, u.endTime) || it.title || '（未填名稱）';
+                const loc = stripScheduleEmojis(
+                  formatLocationsSmart(u.locations, it.routeMode === 'route' ? ' → ' : '、')
+                ).trim();
+                const cleanTitleRaw = stripScheduleEmojis(it.title || '').trim();
+                const cleanTitle =
+                  stripDuplicateLeadingTime(cleanTitleRaw, it.startTime, u.endTime) || cleanTitleRaw || '（未填名稱）';
+                const badges = roleBadgesOf(it);
                 return (
                   <li
                     key={it.id}
@@ -1948,13 +1968,20 @@ export const BoardPage: React.FC<BoardPageProps> = ({ selectedDate, onChangeDate
                         {u.timeLabel}
                       </span>
                       <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ring-1 ${meta.badge}`}>
-                        {meta.icon} {meta.label}
+                        {meta.label}
                       </span>
-                      <strong className="text-slate-900">{cleanTitle}</strong>
+                      <strong className="text-slate-900">
+                        {cleanTitle}
+                        {badges.map((b) => (
+                          <em key={b.tier} className={`ops-role-badge ${b.cls}`}>
+                            {b.label}
+                          </em>
+                        ))}
+                      </strong>
                     </div>
                     {(loc || u.convenorName) && (
                       <p className="mt-1 text-xs text-slate-600">
-                        {[loc ? `📍${loc}` : '', u.convenorName ? `👤承辦：${u.convenorName}` : '']
+                        {[loc ? `地點：${loc}` : '', u.convenorName ? `承辦：${stripScheduleEmojis(u.convenorName).trim()}` : '']
                           .filter(Boolean)
                           .join('｜')}
                       </p>

@@ -2,7 +2,8 @@ import { TimeChoices } from './TimeChoices';
 import { DatePickerField } from './DatePickerField';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
-import { AlertTriangle, ArrowRight, Calendar, Check, ChevronDown, ChevronUp, Phone, Plus, Trash2, Undo2, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Calendar, Check, ChevronDown, ChevronUp, Copy, Phone, Plus, Trash2, Undo2, X } from 'lucide-react';
+import { copyText } from '../utils/clipboard';
 import {
   getAllPlaces,
   getAreas,
@@ -60,6 +61,7 @@ function spanMinutes(start: string, end: string): number | undefined {
 
 type Opt = { value: string; label?: string };
 const MANUAL = '__manual__';
+const PLATE_TBD = '__plate_tbd__';
 
 /** 車型 → 圖示：名稱含「大／卡／貨／噸」或 🚛 用 🚛，其餘 🚗 */
 export function vehicleIconForType(type?: string): '🚗' | '🚛' {
@@ -362,7 +364,7 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
     ? getVehicles(v)
         .map((x) => ({
           ...x,
-          plate: x.plate.trim().toUpperCase(),
+          plate: vehicleStatus === 'plate_tbd' ? '' : x.plate.trim().toUpperCase(),
           custodianUnit: x.custodianUnit.trim(),
           commander: x.commander.trim(),
           driver: x.driver.trim(),
@@ -372,7 +374,11 @@ export function finalizeItem(v: ScheduleItem): ScheduleItem {
           operatingUnit: (x.operatingUnit || x.custodianUnit).trim(),
           note: (x.note || '').trim() || undefined,
         }))
-        .filter((x) => (vehicleStatus === 'pending' ? hasAnyVehicleData(x) : Boolean(x.plate)))
+        .filter((x) =>
+          vehicleStatus === 'pending' || vehicleStatus === 'plate_tbd'
+            ? hasAnyVehicleData(x)
+            : Boolean(x.plate)
+        )
     : [];
   const icon =
     kind === 'meeting'
@@ -737,6 +743,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
   const [attDraftText, setAttDraftText] = useState('');
   const [showPreview, setShowPreview] = useState(true);
+  const [copiedPreview, setCopiedPreview] = useState(false);
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [flash, setFlash] = useState('');
@@ -780,7 +787,11 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
   const vehicles = getVehicles(value);
   const finalPreview = useMemo(() => finalizeItem(value), [value]);
   const lineText = useMemo(
-    () => formatSingleItemToLine(finalPreview, { includePhone: true, compact: false }),
+    () =>
+      formatSingleItemToLine(finalPreview, {
+        includePhone: true,
+        compact: false,
+      }),
     [finalPreview]
   );
   const conflicts = useMemo(
@@ -1052,10 +1063,55 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     clearVehicleErrors();
     patch({ needVehicle: true, vehicleStatus: 'pending' });
   };
+  const handleTogglePlateTbd = () => {
+    clearVehicleErrors();
+    if (vehicleStatus !== 'plate_tbd') {
+      const cleared = vehicles.map((x) => ({ ...x, plate: '' }));
+      setManualVeh([]);
+      onChange({
+        ...withVehicles(value, cleared),
+        needVehicle: true,
+        vehicleStatus: 'plate_tbd',
+      });
+      return;
+    }
+    const nextList = vehicles.length > 0 ? vehicles : [blankVehicle()];
+    onChange({
+      ...withVehicles(value, nextList),
+      needVehicle: true,
+      vehicleStatus: 'confirmed',
+    });
+    setVehicleDetailsOpen(true);
+  };
+  const handlePlateInputChange = (idx: number, raw: string) => {
+    const upper = raw.toUpperCase();
+    const nextList = vehicles.map((v, i) => (i === idx ? { ...v, plate: upper } : v));
+    if (upper.trim() && vehicleStatus === 'plate_tbd') {
+      clearVehicleErrors();
+      onChange({
+        ...withVehicles(value, nextList),
+        needVehicle: true,
+        vehicleStatus: 'confirmed',
+      });
+      return;
+    }
+    setVehicleList(nextList);
+  };
   const dictVehicle = (plate: string) =>
     plate.trim() ? dict.vehicles.find((x) => x.plate.toUpperCase() === normalizePlate(plate)) : undefined;
   const pickPlate = (idx: number, plate: string) => {
     const cur = vehicles[idx];
+    if (plate === PLATE_TBD) {
+      clearVehicleErrors();
+      setManualVeh([]);
+      const cleared = vehicles.map((x) => ({ ...x, plate: '' }));
+      onChange({
+        ...withVehicles(value, cleared),
+        needVehicle: true,
+        vehicleStatus: 'plate_tbd',
+      });
+      return;
+    }
     if (plate === MANUAL) {
       setManualVeh((m) => (m.includes(cur.id) ? m : [...m, cur.id]));
       if (cur.plate.trim()) {
@@ -1066,18 +1122,35 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
     setManualVeh((m) => m.filter((x) => x !== cur.id));
     const hit = dictVehicle(plate);
     const type = hit?.vehicleType || hit?.purpose || '';
-    updateVehicle(
-      idx,
-      hit
-        ? {
-            plate: hit.plate,
-            vehicleType: type,
-            icon: vehicleIconFor(type),
-            custodianUnit: hit.custodianUnit || '',
-            operatingUnit: hit.custodianUnit || '',
-          }
-        : { plate: '', vehicleType: '', custodianUnit: '', operatingUnit: '' }
-    );
+    const patchFields: Partial<VehicleEntry> = hit
+      ? {
+          plate: hit.plate,
+          vehicleType: type,
+          icon: vehicleIconFor(type),
+          custodianUnit: hit.custodianUnit || '',
+          operatingUnit: hit.custodianUnit || '',
+        }
+      : { plate: '', vehicleType: '', custodianUnit: '', operatingUnit: '' };
+    const nextList = vehicles.map((v, i) => (i === idx ? { ...v, ...patchFields } : v));
+    if (hit && vehicleStatus === 'plate_tbd') {
+      clearVehicleErrors();
+      onChange({
+        ...withVehicles(value, nextList),
+        needVehicle: true,
+        vehicleStatus: 'confirmed',
+      });
+      return;
+    }
+    if (!plate && vehicleStatus === 'plate_tbd') {
+      clearVehicleErrors();
+      onChange({
+        ...withVehicles(value, nextList),
+        needVehicle: true,
+        vehicleStatus: 'pending',
+      });
+      return;
+    }
+    setVehicleList(nextList);
   };
   const addVehicleRow = () => {
     const last = vehicles[vehicles.length - 1];
@@ -1202,7 +1275,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
       effectiveCarryItems = [...filteredCarry, formatCarry(pendingCarryName, pendingCarryQty)];
     }
 
-    if (vehicleStatus === 'pending') {
+    if (vehicleStatus === 'pending' || vehicleStatus === 'plate_tbd') {
       let hasVehErr = false;
       vehicles.forEach((v, i) => {
         if (hasDupCrew(v)) {
@@ -1872,12 +1945,32 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
           </div>
         </fieldset>
 
-        {vehicleStatus === 'pending' && (
-          <p className="text-xs text-slate-600">資料未定可先儲存</p>
-        )}
-
         {vehicleStatus !== 'none' && (
           <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                className={`inline-flex min-h-[44px] cursor-pointer select-none items-center gap-2 rounded-xl border px-3 py-1.5 text-sm font-extrabold transition ${
+                  vehicleStatus === 'plate_tbd'
+                    ? 'border-amber-600 bg-amber-100 text-amber-950 ring-1 ring-amber-500 shadow-sm'
+                    : 'border-slate-300 bg-slate-50 text-slate-800 hover:border-amber-400 hover:bg-amber-50'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  name="vehiclePlateTbd"
+                  checked={vehicleStatus === 'plate_tbd'}
+                  onChange={handleTogglePlateTbd}
+                  className="h-5 w-5 cursor-pointer accent-amber-600"
+                />
+                <span>車號待補</span>
+              </label>
+              {vehicleStatus === 'plate_tbd' ? (
+                <span className="text-xs font-bold text-amber-900">可不填車號直接儲存</span>
+              ) : vehicleStatus === 'pending' ? (
+                <span className="text-xs text-slate-600">資料未定可先儲存</span>
+              ) : null}
+            </div>
+
             <button
               type="button"
               aria-expanded={vehicleDetailsOpen}
@@ -1900,7 +1993,7 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                       : 'bg-amber-100 text-amber-950 ring-1 ring-amber-400'
                   }`}
                 >
-                  {vehicleStatus === 'confirmed' ? '已確認' : '暫定'}
+                  {vehicleStatus === 'confirmed' ? '已確認' : vehicleStatus === 'plate_tbd' ? '車號待補' : '暫定'}
                 </span>
                 {vehicleDetailsOpen ? (
                   <ChevronUp className="h-4 w-4 text-slate-600" aria-hidden="true" />
@@ -1991,11 +2084,12 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                           </label>
                           <select
                             id={`${v.id}-plate`}
-                            value={manual ? MANUAL : hit?.plate || ''}
+                            value={manual ? MANUAL : vehicleStatus === 'plate_tbd' && !v.plate.trim() ? PLATE_TBD : hit?.plate || ''}
                             onChange={(e) => pickPlate(idx, e.target.value)}
                             className={`${inputCls} font-mono`}
                           >
                             <option value="">（選車號）</option>
+                            <option value={PLATE_TBD}>車號待補（先不填車號）</option>
                             {dict.vehicles
                               .filter((d) => !otherPlates.includes(d.plate.toUpperCase()))
                               .map((d) => (
@@ -2024,12 +2118,12 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
                                 id={dict.vehicles.length === 0 ? `${v.id}-plate` : `${v.id}-plate-new`}
                                 type="text"
                                 value={v.plate}
-                                onChange={(e) => updateVehicle(idx, { plate: e.target.value.toUpperCase() })}
+                                onChange={(e) => handlePlateInputChange(idx, e.target.value)}
                                 autoCapitalize="characters"
                                 autoCorrect="off"
                                 spellCheck={false}
                                 autoComplete="off"
-                                placeholder="例：AB-1234"
+                                placeholder={vehicleStatus === 'plate_tbd' ? '車號待補（輸入車號即補齊）' : '例：AB-1234'}
                                 className={`${inputCls} font-mono`}
                               />
                             </div>
@@ -2258,19 +2352,35 @@ export const UnifiedEditorForm: React.FC<UnifiedEditorFormProps> = ({
 
       {/* LINE 預覽 */}
       <section className="rounded-2xl border-2 border-emerald-200 bg-emerald-50/60 p-4">
-        <button
-          type="button"
-          onClick={() => setShowPreview((v) => !v)}
-          aria-expanded={showPreview}
-          className="flex min-h-[44px] w-full items-center justify-between text-left text-sm font-extrabold text-emerald-950"
-        >
-          📱 LINE 訊息預覽（統一格式）
-          {showPreview ? (
-            <ChevronUp className="h-4 w-4" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="h-4 w-4" aria-hidden="true" />
-          )}
-        </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setShowPreview((v) => !v)}
+            aria-expanded={showPreview}
+            className="flex min-h-[44px] flex-1 items-center justify-between text-left text-sm font-extrabold text-emerald-950"
+          >
+            LINE 訊息預覽（統一格式）
+            {showPreview ? (
+              <ChevronUp className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const ok = await copyText(lineText);
+              if (ok) {
+                setCopiedPreview(true);
+                window.setTimeout(() => setCopiedPreview(false), 2000);
+              }
+            }}
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl bg-emerald-700 px-3 text-xs font-extrabold text-white hover:bg-emerald-800"
+          >
+            {copiedPreview ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+            {copiedPreview ? '已複製 LINE' : '一鍵複製 LINE'}
+          </button>
+        </div>
         {showPreview && (
           <pre className="mt-2 whitespace-pre-wrap rounded-xl border border-emerald-200 bg-white p-3.5 font-sans text-sm leading-relaxed text-slate-900">
             {lineText}

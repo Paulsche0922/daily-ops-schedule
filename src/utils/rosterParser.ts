@@ -184,7 +184,7 @@ export function parseRosterText(raw: string): RosterParseResult {
 export function rosterGroupsToText(groups: RosterGroup[], compact = false): string {
   return groups
     .filter((g) => g.rows.length > 0)
-    .map((g) => [`🌟${g.title}`, ...g.rows.map((r) => (r.role ? `${r.role}：${r.name}` : r.name))].join('\n'))
+    .map((g) => [g.title, ...g.rows.map((r) => (r.role ? `${r.role}：${r.name}` : r.name))].join('\n'))
     .join(compact ? '\n' : '\n\n');
 }
 
