@@ -158,6 +158,11 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   const isVehiclePending = u.needVehicle && (u.vehicleStatus === 'pending' || u.vehicles.length === 0);
   const firstPlate = u.vehicles.find((v) => v.plate?.trim())?.plate?.trim() || '';
   const vipList = (item.vips || []).filter(Boolean);
+  // 明細「長官」列只列主持人以外的長官，避免同一人在主持、長官重複出現
+  const normName = (s: string) => s.replace(/\s+/g, '');
+  const extraVips = vipList.filter(
+    (v, i) => normName(v) !== normName(u.host || '') && vipList.findIndex((w) => normName(w) === normName(v)) === i
+  );
 
   const handleCopy = async () => {
     const ok = await copyText(
@@ -260,7 +265,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
               {highlighted && effectiveTag === 'UPDATED' && <span className="ops-tag updated">更新</span>}
               {highlighted && effectiveTag === 'CANCELLED' && <span className="ops-tag cancelled">取消</span>}
               {u.kind === 'meeting' && <span className="ops-tag meeting">{meta.label}</span>}
-              {vipList.length > 0 && <span className="ops-tag vip">{vipList[0]}</span>}
+              {!isExpanded && vipList.length > 0 && <span className="ops-tag vip">{vipList[0]}</span>}
               {isVehiclePending && <span className="ops-tag pending-veh">用車暫定</span>}
             </span>
 
@@ -360,7 +365,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             {locText || '未填'}
           </Row>
           {u.host && <Row label="主持">{u.host}</Row>}
-          {vipList.length > 0 && <Row label="長官">{vipList.join('、')}</Row>}
+          {extraVips.length > 0 && <Row label="長官">{extraVips.join('、')}</Row>}
           <Row label="承辦" muted={!u.convenorName}>
             {u.convenorName ? (
               <span className="inline-flex flex-wrap items-center gap-2">
