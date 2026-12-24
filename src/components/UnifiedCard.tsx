@@ -21,6 +21,7 @@ import { copyText } from '../utils/clipboard';
 import { formatLocationsSmart, formatSingleItemToLine, stripDuplicateLeadingTime } from '../utils/lineFormatter';
 import { roleBadgesOf, stripScheduleEmojis } from '../utils/roleBadge';
 import {
+  computeEndTime,
   parseTimeInput,
   KIND_META,
   remarkOf,
@@ -195,7 +196,8 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
 
   // Time rail display: stacked 4-digit start / end, or compact 待定 label
   const startLabel = showTbd ? (compactTimeText.startsWith('待定') ? compactTimeText : '待定') : showStart || compactTimeText;
-  const endLabel = !showTbd && u.endTime && u.endTime !== showStart ? u.endTime : '';
+  const shownEnd = pendingTime ? computeEndTime(pendingTime.startTime, u.durationMinutes) : u.endTime;
+  const endLabel = !showTbd && shownEnd && shownEnd !== showStart ? shownEnd : '';
 
   const tagText =
     effectiveTag === 'NEW' ? 'NEW' : effectiveTag === 'UPDATED' ? '更新' : effectiveTag === 'CANCELLED' ? '取消' : '';

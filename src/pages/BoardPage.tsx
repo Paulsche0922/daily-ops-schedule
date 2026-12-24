@@ -427,7 +427,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
   const templates = sheet === 'pick' ? getPersonalDictionary().savedItems ?? [] : [];
 
   // 拖曳調整先後／時段
-  const dragEnabled = (reorder || !!pending) && !deleteSelectMode && kindFilter === 'all' && !keyword.trim() && displayItems.length > 0;
+  const dragEnabled = !deleteSelectMode && kindFilter === 'all' && !keyword.trim() && displayItems.length > 0;
   const itemById = useMemo(() => new Map(displayItems.map((it) => [it.id, it])), [displayItems]);
 
   const baseTokens = useMemo<ReorderToken[]>(() => {
@@ -483,6 +483,9 @@ export const BoardPage: React.FC<BoardPageProps> = ({
     if (!cur.isTBD && isHHMM(cur.startTime) && cur.startTime >= lo && cur.startTime <= hi) {
       return { startTime: cur.startTime, isTBD: false };
     }
+    // 拖回原本的位置時，還原成原本的時間
+    const orig = itemById.get(id)?.startTime || '';
+    if (isHHMM(orig) && orig >= lo && orig <= hi) return { startTime: orig, isTBD: false };
     if (prev && prevId && isHHMM(prev.startTime)) {
       const end = computeEndTime(prev.startTime, durOf(prevId));
       if (end && end <= hi && end <= meta.max) return { startTime: end, isTBD: false };
@@ -492,7 +495,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({
     return { startTime: meta.defaultStart, isTBD: false };
   };
 
-  const handleMove = (id: string, insertIndex: number): string => {
+  /** 試算移到某位置後的順序與新時間（拖曳預覽與實際移動共用） */
+  const planMove = (id: string, insertIndex: number) => {
     const arr = tokens.filter((t) => !(t.kind === 'item' && t.id === id));
     const at = Math.max(1, Math.min(insertIndex, arr.length));
     arr.splice(at, 0, { kind: 'item', id });
@@ -508,7 +512,16 @@ export const BoardPage: React.FC<BoardPageProps> = ({
     const nextTok = arr[at + 1];
     const prevId = prevTok && prevTok.kind === 'item' ? prevTok.id : null;
     const nextId = nextTok && nextTok.kind === 'item' ? nextTok.id : null;
-    const time = suggestTime(sec, id, prevId, nextId);
+    return { arr, at, sec, time: suggestTime(sec, id, prevId, nextId) };
+  };
+
+  const dropHint = (id: string, insertIndex: number): string => {
+    const { sec, time } = planMove(id, insertIndex);
+    return time.isTBD ? '時間待定' : `${SECTION_META[sec].label} ${time.startTime}`;
+  };
+
+  const handleMove = (id: string, insertIndex: number): string => {
+    const { arr, at, sec, time } = planMove(id, insertIndex);
     setPending((p) => ({
       tokens: arr,
       times: { ...(p?.times || {}), [id]: time },
@@ -1355,11 +1368,25 @@ export const BoardPage: React.FC<BoardPageProps> = ({
               {/* Flight-Strip Timetable Bands */}
               <section aria-label="當日行程（依時間排序）" className="space-y-3">
                 {dragEnabled ? (
+                  <>
+                  {!reorder && (
+                    <p className="reorder-tip print:hidden">
+                      <ArrowUpDown size={13} strokeWidth={2.4} aria-hidden="true" />
+                      長按行程可拖曳調整時間順序
+                    </p>
+                  )}
                   <ReorderList
+                    key={selectedDate}
+                    longPress={!reorder}
+                    canDrag={(id) => {
+                      const it = itemById.get(id);
+                      return Boolean(it && !savingOrder && !it.cancelledAfterApproval && approvalView.itemTags[id] !== 'CANCELLED');
+                    }}
+                    dropHint={dropHint}
                     tokens={tokens}
                     itemLabel={(id) => itemById.get(id)?.title || ''}
                     onMove={handleMove}
-                    renderAnchor={(sec, { isDragging, isDropTarget, count }) => (
+                    renderAnchor={(sec, { isDragging, isDropTarget, count }) => !reorder && count === 0 && !isDragging ? null : (
                       <div className="space-y-1.5">
                         <h2
                           className={`ops-sec-head rounded-xl border ${
@@ -1370,7 +1397,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                         >
                           <span>{SECTION_META[sec].label}</span>
                           <span className="ops-sec-head-count">
-                            {isDropTarget ? '放開移到這裡' : `${count} 筆`}
+                            {isDropTarget ? '放開移到這裡' : <><NumberFlow value={count} /> 筆</>}
                           </span>
                         </h2>
                         {count === 0 && (
@@ -1402,16 +1429,17 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                       const postTag = approvalView.itemTags[it.id];
                       const isHighlighted = isItemHighlightedOnWeb(it, docForExport, postTag);
                       return (
-                        <div className="ops-reorder-card">
+                        <div className={reorder ? 'ops-reorder-card' : undefined}>
                           <UnifiedCard
                             item={it}
                             includePhone={includePhone}
                             expanded={expandedIds.has(id)}
                             onToggleExpand={() => toggleExpand(id)}
-                            handle={handle}
+                            enterIndex={tokenIdx}
+                            handle={reorder ? handle : undefined}
                             currentSection={curSec}
-                            onMoveToSection={(sec) => handleMoveToSection(id, sec)}
-                            onStepOrder={(dir) => handleStepOrder(id, dir)}
+                            onMoveToSection={reorder || pending ? (sec) => handleMoveToSection(id, sec) : undefined}
+                            onStepOrder={reorder || pending ? (dir) => handleStepOrder(id, dir) : undefined}
                             canMoveUp={tokenIdx > 1}
                             canMoveDown={tokenIdx < tokens.length - 1}
                             postApprovalTag={postTag}
@@ -1441,6 +1469,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                       );
                     }}
                   />
+                  </>
                 ) : sections.length === 0 ? (
                   <div className="ops-empty">
                     <div className="ops-empty-ico" aria-hidden="true">

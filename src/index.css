@@ -1749,3 +1749,81 @@ html.reorder-dragging {
 @media print {
   .ops-strip { animation: none !important; }
 }
+
+/* ===== 長按拖曳排序 ===== */
+.reorder-tip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 8px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--o-muted);
+}
+.reorder-flat-head:empty {
+  display: none;
+}
+.reorder-flat-head:not(:first-child) {
+  margin-top: 12px;
+}
+.reorder-flat-head .ops-sec-head {
+  border-radius: 12px 12px 0 0;
+}
+.reorder-flat-row {
+  border: solid var(--o-line);
+  border-width: 0 1px;
+  background: var(--o-surface);
+}
+.reorder-flat-row[data-last="true"] {
+  border-bottom-width: 1px;
+  border-radius: 0 0 12px 12px;
+  overflow: hidden;
+}
+.reorder-flat-head + .reorder-flat-row .ops-strip {
+  border-top: 0;
+}
+/* 長按時不要跳出選字／系統選單 */
+.reorder-flat .ops-entry {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+}
+.is-settled .ops-strip {
+  animation: none;
+}
+.is-dragging > li:not(.reorder-lifted) {
+  transition: translate 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.reorder-lifted {
+  scale: 1.02;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 0 0 2px var(--o-signal), 0 16px 32px -8px rgba(15, 23, 42, 0.4);
+}
+.reorder-slot {
+  position: fixed;
+  z-index: 20;
+  pointer-events: none;
+  border: 2px dashed var(--o-signal);
+  border-radius: 12px;
+  background: var(--o-signal-soft);
+}
+.reorder-hint {
+  position: fixed;
+  z-index: 40;
+  pointer-events: none;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: #0b7a5f;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.3);
+}
+@media (prefers-reduced-motion: reduce) {
+  .is-dragging > li:not(.reorder-lifted) {
+    transition: none;
+  }
+}
