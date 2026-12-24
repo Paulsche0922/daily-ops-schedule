@@ -1,5 +1,6 @@
 import React from 'react';
 import { CalendarDays, PlusCircle, Star } from 'lucide-react';
+import SlidePill from './SlidePill';
 
 export type ActiveTab = 'board' | 'add' | 'favorites';
 
@@ -54,7 +55,8 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab }) 
           </div>
 
           {/* 桌面版三大主分頁切換列 */}
-          <nav aria-label="桌面主選單" className="hidden items-center gap-1 rounded-xl bg-white/10 p-1 md:flex">
+          <nav aria-label="桌面主選單" className="relative hidden items-center gap-1 rounded-xl bg-white/10 p-1 md:flex">
+            <SlidePill active='[aria-current="page"]' on={activeTab} className="rounded-lg bg-white shadow-sm" />
             {navItems.map((item) => {
               const active = activeTab === item.id;
               return (
@@ -66,7 +68,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab }) 
                   aria-current={active ? 'page' : undefined}
                   className={`relative inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 text-sm font-bold transition ${
                     active
-                      ? 'bg-white text-[#0e2233] shadow-sm'
+                      ? 'text-[#0e2233]'
                       : 'text-[#b7c9d8] hover:bg-white/10 hover:text-white'
                   }`}
                 >
@@ -90,7 +92,8 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChangeTab }) 
         aria-label="行動主選單"
         className="ops-mobile-nav pb-safe fixed inset-x-0 bottom-0 z-30 backdrop-blur md:hidden print:hidden"
       >
-        <div className="grid grid-cols-3 gap-1 px-2 pt-1.5">
+        <div className="relative grid grid-cols-3 gap-1 px-2 pt-1.5">
+          <SlidePill active='[aria-current="page"]' on={activeTab} className="ops-nav-pill rounded-xl" />
           {navItems.map((item) => {
             const active = activeTab === item.id;
             return (

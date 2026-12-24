@@ -1696,7 +1696,7 @@ html.reorder-dragging {
 
 /* ===== 活潑動態（減少動態時全部關閉） ===== */
 @keyframes ops-rise {
-  from { opacity: 0; transform: translateY(10px) scale(0.985); }
+  from { opacity: 0; transform: translate(var(--enter-x, 0px), 10px) scale(0.985); }
   to { opacity: 1; transform: none; }
 }
 @keyframes ops-drop {
@@ -1826,4 +1826,97 @@ html.reorder-dragging {
   .is-dragging > li:not(.reorder-lifted) {
     transition: none;
   }
+}
+
+/* ===== 動態改版 2026-12-25：滑動選取、彈窗、換日、日夜切換 ===== */
+/* 行程從旁邊滑進來時不要把頁面撐寬 */
+#app-shell {
+  overflow-x: clip;
+}
+.slide-pill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.ops-segment {
+  position: relative;
+}
+.ops-segment button {
+  position: relative;
+}
+.ops-segment button[aria-pressed="true"] {
+  background: transparent;
+  box-shadow: none;
+}
+.ops-segment-pill {
+  background: #ffffff;
+  border-radius: 7px;
+  box-shadow: 0 1px 3px rgba(10, 26, 40, 0.18);
+}
+.ops-mobile-nav-btn.is-active {
+  background: transparent;
+}
+.ops-nav-pill {
+  background: var(--o-signal-soft);
+}
+.ops-theme-wave::view-transition-old(root),
+.ops-theme-wave::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+@keyframes ops-day-pop {
+  0% { transform: scale(0.86); }
+  55% { transform: scale(1.1) translateY(-2px); }
+}
+@keyframes ops-nav-hop {
+  35% { transform: translateY(-5px) scale(1.12); }
+  70% { transform: translateY(1px) scale(0.97); }
+}
+@keyframes ops-stamp {
+  0% { opacity: 0; transform: scale(1.9) rotate(-10deg); }
+  60% { opacity: 1; transform: scale(0.94) rotate(2deg); }
+}
+@keyframes ops-modal-in {
+  from { opacity: 0; transform: translateY(18px) scale(0.95); }
+}
+@keyframes ops-sheet-in {
+  from { opacity: 0.3; transform: translateY(72px); }
+}
+@keyframes ops-fade {
+  from { opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .slide-pill {
+    transition: transform 340ms cubic-bezier(0.2, 1.2, 0.4, 1), width 260ms ease-out;
+  }
+  .ops-day[aria-current="date"] {
+    animation: ops-day-pop 340ms ease-out;
+  }
+  .ops-day:active,
+  .ops-day-nav:active,
+  .ops-today-jump:active,
+  .ops-theme-btn:active {
+    transform: scale(0.92);
+  }
+  .ops-top-nav [aria-current="page"] svg,
+  .ops-mobile-nav-btn.is-active svg {
+    animation: ops-nav-hop 420ms ease-out;
+  }
+  .ops-status-pill.approved {
+    animation: ops-stamp 460ms cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+  dialog:modal {
+    animation: ops-modal-in 300ms cubic-bezier(0.2, 1.15, 0.35, 1);
+  }
+  dialog.ops-sheet:modal {
+    animation-name: ops-sheet-in;
+  }
+  dialog:modal::backdrop {
+    animation: ops-fade 200ms ease-out;
+  }
+}
+@media print {
+  .slide-pill { display: none; }
 }

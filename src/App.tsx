@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import dayjs from 'dayjs';
 import { BottomNav, type ActiveTab } from './components/BottomNav';
 import { AddPage } from './pages/AddPage';
@@ -21,7 +22,7 @@ export function App() {
     }
   });
 
-  const toggleTheme = () => {
+  const switchTheme = () => {
     setOpsTheme((prev) => {
       const next: OpsTheme = prev === 'day' ? 'night' : 'day';
       try {
@@ -31,6 +32,27 @@ export function App() {
       }
       return next;
     });
+  };
+
+  /** 日夜切換：新顏色從按鈕位置像水波一樣漫開；不支援或開了「減少動態」就直接換 */
+  const toggleTheme = () => {
+    const doc = document as Document & { startViewTransition?: (cb: () => void) => { ready: Promise<void> } };
+    const btn = document.querySelector('.ops-theme-btn')?.getBoundingClientRect();
+    if (!doc.startViewTransition || !btn || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      switchTheme();
+      return;
+    }
+    const x = btn.left + btn.width / 2;
+    const y = btn.top + btn.height / 2;
+    const r = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+    document.documentElement.classList.add('ops-theme-wave');
+    const done = () => document.documentElement.classList.remove('ops-theme-wave');
+    doc.startViewTransition(() => flushSync(switchTheme)).ready.then(() => {
+      document.documentElement.animate(
+        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`] },
+        { duration: 480, easing: 'cubic-bezier(.4, 0, .2, 1)', pseudoElement: '::view-transition-new(root)' }
+      ).finished.then(done, done);
+    }, done);
   };
 
   useEffect(() => {
@@ -54,7 +76,16 @@ export function App() {
     setFavReturn(null);
     setActiveTab(t);
   };
-  const [boardDate, setBoardDate] = useState<string>(() => dayjs().format('YYYY-MM-DD'));
+  const [boardDate, setBoardDateRaw] = useState<string>(() => dayjs().format('YYYY-MM-DD'));
+  const enterTimer = useRef(0);
+  /** 換日期時，行程從前進的方向滑進來（往後翻從右邊、往前翻從左邊） */
+  const setBoardDate = (next: string) => {
+    const root = document.documentElement;
+    root.style.setProperty('--enter-x', next === boardDate ? '0px' : next > boardDate ? '36px' : '-36px');
+    window.clearTimeout(enterTimer.current);
+    enterTimer.current = window.setTimeout(() => root.style.setProperty('--enter-x', '0px'), 900);
+    setBoardDateRaw(next);
+  };
 
   useEffect(() => {
     const titleMap: Record<ActiveTab, string> = {

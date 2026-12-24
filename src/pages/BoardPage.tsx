@@ -1,4 +1,5 @@
 import { ScheduleRange } from '../components/ScheduleRange';
+import SlidePill from '../components/SlidePill';
 import { templateToScheduledItem } from '../utils/templateToScheduledItem';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
@@ -1001,6 +1002,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
               </button>
             )}
             <div className="ops-segment" role="group" aria-label="檢視切換">
+              <SlidePill active='[aria-pressed="true"]' on={week} className="ops-segment-pill" />
               <button type="button" aria-pressed={!week} onClick={() => setWeek(false)}>
                 日表
               </button>
@@ -1097,7 +1099,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
             <section className="ops-panel ops-meta-band" aria-label="整日核定狀態">
               <div className="ops-status-line">
                 {approvalView.state === 'approved' ? (
-                  <span className="ops-status-pill approved">
+                  <span key={`ok-${selectedDate}-${approvalView.approval?.version ?? 1}`} className="ops-status-pill approved">
                     <ShieldCheck size={13} strokeWidth={2.4} aria-hidden="true" />
                     已核定 v{approvalView.approval?.version ?? 1}
                   </span>
@@ -1192,7 +1194,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                     className="ops-chip"
                   >
                     {b.label}
-                    <span className="n">{b.count}</span>
+                    <span className="n"><NumberFlow value={b.count} /></span>
                   </button>
                 ))}
                 <button
