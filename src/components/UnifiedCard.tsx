@@ -44,6 +44,8 @@ interface UnifiedCardProps {
   /** 是否展開完整詳情（受控；未傳時預設折疊） */
   expanded?: boolean;
   onToggleExpand?: () => void;
+  /** 進場動畫的排序（逐張延遲浮現） */
+  enterIndex?: number;
   onEdit?: (item: ScheduleItem) => void;
   onMoveOrExtend?: (item: ScheduleItem) => void;
   onDelete?: (item: ScheduleItem) => void | Promise<void>;
@@ -101,6 +103,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
   includePhone,
   expanded: controlledExpanded,
   onToggleExpand,
+  enterIndex,
   onEdit,
   onMoveOrExtend,
   onDelete,
@@ -207,6 +210,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
       data-pending-time={pendingTime ? 'true' : undefined}
       aria-label={`${tagText ? `【${tagText}】` : ''}${compactTimeText} ${displayTitle}`}
       className="ops-strip print:break-inside-avoid"
+      style={enterIndex != null ? ({ '--enter-i': Math.min(enterIndex, 12) } as React.CSSProperties) : undefined}
     >
       {/* Print-only crisp header */}
       <div className="hidden border-b border-slate-200 px-3 py-1.5 text-slate-900 print:flex print:items-baseline print:gap-2">
@@ -515,7 +519,7 @@ export const UnifiedCard: React.FC<UnifiedCardProps> = ({
             aria-label={`一鍵複製「${displayTitle}」LINE 文字`}
             className="ops-act primary"
           >
-            {copied ? <Check className="h-4 w-4" aria-hidden="true" /> : <Copy className="h-4 w-4" aria-hidden="true" />}
+            {copied ? <Check className="h-4 w-4 ops-pop" aria-hidden="true" /> : <Copy className="h-4 w-4" aria-hidden="true" />}
             {copied ? '已複製 LINE' : '複製 LINE'}
           </button>
           {isCancelled ? (

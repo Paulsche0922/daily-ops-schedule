@@ -2,6 +2,8 @@ import { ScheduleRange } from '../components/ScheduleRange';
 import { templateToScheduledItem } from '../utils/templateToScheduledItem';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
+import NumberFlow from '@number-flow/react';
+import { confetti, useReward } from 'react-rewards';
 import 'dayjs/locale/zh-tw';
 import {
   ArrowRight,
@@ -143,6 +145,20 @@ export const BoardPage: React.FC<BoardPageProps> = ({
   const [keyword, setKeyword] = useState('');
   const [includePhone, setIncludePhone] = useState(false);
   const [copiedAll, setCopiedAll] = useState(false);
+  // 慶祝彩帶：核定成功、複製 LINE 時從畫面下方噴出（系統開啟「減少動態」時不播）
+  const rewardAnchor = useRef<HTMLSpanElement>(null);
+  const { reward: fireConfetti } = useReward(rewardAnchor, confetti, {
+    count: 90, spread: 70, velocity: 1300, lifetime: 2600,
+    colors: ['#f59e0b', '#22c55e', '#38bdf8', '#f43f5e', '#a78bfa'],
+  });
+  const { reward: firePop } = useReward(rewardAnchor, confetti, {
+    count: 30, spread: 45, velocity: 950, lifetime: 1800, size: 8,
+    colors: ['#22c55e', '#38bdf8', '#f59e0b'],
+  });
+  const celebrate = (big: boolean) => {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    (big ? fireConfetti : firePop)();
+  };
   const [exportMsg, setExportMsg] = useState('');
   const [editing, setEditing] = useState<ScheduleItem | null>(null);
   const [editorTitle, setEditorTitle] = useState('');
@@ -348,6 +364,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
         ? `✅ 已由「${by}」重新核定（第 ${ver} 版），已清除【RENEW】與本輪標記，LINE 已標示「已核定」`
         : `✅ 已由「${by}」核定本日工管表，LINE 訊息已標示「已核定」`
     );
+    celebrate(true);
   };
 
   const handleSignOutApprover = async () => {
@@ -361,6 +378,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
       setCopiedAll(true);
       window.setTimeout(() => setCopiedAll(false), 2000);
       flash(`已複製 ${exportItems.length} 項工管表，可直接貼到 LINE`);
+      celebrate(false);
     } else {
       flash('複製失敗，請長按下方預覽文字手動複製');
     }
@@ -1085,8 +1103,10 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                   {approvalView.state === 'renew'
                     ? renewSummaryParts.join('、') || '順序異動'
                     : approvalView.state === 'approved'
-                      ? approvalView.approval?.approvedByName || `共 ${activeItems.length} 項`
-                      : `共 ${activeItems.length} 項`}
+                      ? approvalView.approval?.approvedByName || (
+                          <>共 <NumberFlow value={activeItems.length} /> 項</>
+                        )
+                      : <>共 <NumberFlow value={activeItems.length} /> 項</>}
                 </span>
               </div>
 
@@ -1448,14 +1468,15 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                     <section key={sec} className="ops-section">
                       <h2 className="ops-sec-head is-sticky">
                         <span>{SECTION_META[sec].label}</span>
-                        <span className="ops-sec-head-count">{list.length} 筆</span>
+                        <span className="ops-sec-head-count"><NumberFlow value={list.length} /> 筆</span>
                       </h2>
-                      {list.map((it) => {
+                      {list.map((it, idx) => {
                         const postTag = approvalView.itemTags[it.id];
                         const isHighlighted = isItemHighlightedOnWeb(it, docForExport, postTag);
                         return (
                           <UnifiedCard
                             key={it.id}
+                            enterIndex={idx}
                             item={it}
                             includePhone={includePhone}
                             expanded={expandedIds.has(it.id)}
@@ -1955,6 +1976,13 @@ export const BoardPage: React.FC<BoardPageProps> = ({
           </div>
         )}
       </ModalDialog>
+
+      {/* 彩帶發射點（看不見，固定在提示訊息位置） */}
+      <span
+        ref={rewardAnchor}
+        aria-hidden="true"
+        className="pointer-events-none fixed bottom-[6rem] left-1/2 z-50 h-px w-px md:bottom-12 print:hidden"
+      />
 
       {/* 操作結果提示 */}
       {exportMsg && (
