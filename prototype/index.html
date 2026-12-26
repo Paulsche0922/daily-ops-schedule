@@ -1,0 +1,282 @@
+﻿<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>工管表｜設計預覽</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#102e49;--green:#00775f;--line:#dce5eb;--sub:#536b80;--paper:#f2f6f8}
+body{margin:0;background:#dce6ec;color:var(--ink);font:15px/1.5 system-ui,"Microsoft JhengHei",sans-serif}
+button,input,textarea{font:inherit;color:inherit;border:0;background:none;min-height:44px;min-width:0;border-radius:10px}
+button{display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;padding:0 10px;font-weight:600;touch-action:manipulation}
+button:active{opacity:.68}
+:focus-visible{outline:3px solid #df9422;outline-offset:-3px}
+svg{width:19px;height:19px;flex:none;vertical-align:middle}
+#app,footer,dialog{width:min(100%,520px);margin:auto}
+#app{min-height:100dvh;background:var(--paper);padding-bottom:calc(88px + env(safe-area-inset-bottom))}
+header{background:var(--ink);color:white;padding:8px 14px 9px}
+.row,nav,footer,.tools,.date{display:flex;align-items:center;justify-content:space-between;gap:6px}
+h1,h2,h3,p{margin:0}
+h1{font-size:21px;display:flex;align-items:center;gap:8px;letter-spacing:1px}
+h1 svg{width:26px;height:26px;color:#54e2bb}
+nav{gap:0;border-radius:11px;background:#ffffff14;padding:0 3px}
+nav button{font-size:14px;color:#d4e4f0;position:relative;isolation:isolate}
+nav button[aria-pressed=true]:before{content:"";position:absolute;inset:4px 0;background:#fff;border-radius:8px;z-index:-1}
+nav button[aria-pressed=true]{color:var(--ink)}
+.date{margin-top:7px;border-top:1px solid #ffffff24;padding-top:5px}
+.date button{min-width:44px;padding:0}
+#pick{font-size:18px;position:relative;white-space:nowrap}
+#pick input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
+#pick:focus-within{outline:2px solid #68ebcc}
+#today{color:#75eed1;font-size:14px}
+.tools{padding:12px 14px 0;gap:10px}
+#search,.field{flex:1;justify-content:flex-start;color:var(--sub);background:white;border:1px solid var(--line);font-weight:500;gap:8px}
+.tools nav{background:#e1e9ee}
+.tools nav button{color:var(--sub);font-size:13px;min-width:48px}
+.tools nav button[aria-pressed=true]{color:var(--green)}
+.tools nav button[aria-pressed=true]:before{box-shadow:0 1px 4px #102e4920}
+main{padding:0 14px}
+h3{font-size:14px;display:flex;align-items:center;gap:8px;padding:15px 1px 9px}
+h3:after{content:"";height:1px;background:#d3dfe6;flex:1}
+small{font-size:13px;color:var(--sub);font-weight:500}
+article{background:white;margin-bottom:7px;border:1px solid #e1e9ee;border-radius:12px;box-shadow:0 2px 3px #12324a06;position:relative}
+article:before{content:"";position:absolute;left:0;top:13px;height:26px;width:4px;border-radius:0 4px 4px 0;background:var(--tone,#15a587)}
+.card{display:grid;width:100%;text-align:left;grid-template-columns:51px 1fr auto 17px;gap:7px;min-height:52px;padding:8px 11px 8px 14px}
+time{font-variant-numeric:tabular-nums;color:var(--green);font-size:15px;font-weight:700}
+b,p,summary,button{overflow-wrap:anywhere}
+.tag{font-size:12px;padding:3px 7px;border-radius:6px;background:#def6ec;color:#00694f}
+.blue{--tone:#528ad1}.blue .tag{background:#e8f1ff;color:#285fa5}
+.gray{--tone:#a2aebb}.gray .tag{background:#edf1f5;color:#536477}
+.gray b,.gray time{color:#708094;text-decoration:line-through}
+.card>svg{color:#74899b;width:16px}
+.card[aria-expanded=true]>svg{transform:rotate(180deg)}
+article:has(.extra){border-color:#65bda9}
+.extra{margin:0 14px;padding:10px 0;border-top:1px solid var(--line);font-size:14px;line-height:1.8}
+summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--green);font-weight:600;gap:5px}
+summary:before{content:"＋"}details[open]>summary:before{content:"－"}
+.relaxed article{margin-bottom:12px}
+.relaxed .card{grid-template-columns:1fr auto 20px;gap:5px;padding:14px 17px}
+.relaxed time{font-size:17px}
+.relaxed b,.relaxed .place{grid-column:1/-1}
+.relaxed b{font-size:19px;grid-row:2}
+.place{color:var(--sub);font-size:15px;font-weight:400;display:flex;align-items:center;gap:5px}
+.place svg{width:16px}
+footer{position:fixed;bottom:0;left:0;right:0;background:white;border-top:1px solid var(--line);padding:9px 12px calc(9px + env(safe-area-inset-bottom));font-size:14px;box-shadow:0 -4px 18px #102e4908}
+footer span{font-weight:600;white-space:nowrap}
+footer span:before{content:"";display:inline-block;border-radius:50%;width:7px;height:7px;background:#e39b2c;margin-right:5px;vertical-align:2px}
+footer button{padding:0 7px;gap:3px}
+#approve{color:var(--green);background:#e1f6ef}
+#add,.primary{background:var(--green);color:white}
+#add{padding:0 11px;min-height:44px;border-radius:12px;font-size:15px}
+dialog{border:none;border-radius:22px 22px 0 0;color:inherit;margin:auto auto 0;min-width:0;max-width:100%;max-height:93vh;max-height:min(93dvh,100dvh - env(safe-area-inset-top));overflow:auto;overscroll-behavior:contain;
+ padding:12px max(var(--gutter,18px),env(safe-area-inset-right)) calc(22px + env(safe-area-inset-bottom)) max(var(--gutter,18px),env(safe-area-inset-left))}
+dialog::backdrop{background:#081d33a3}
+dialog:before{content:"";display:block;margin:0 auto 6px;width:38px;height:4px;border-radius:5px;background:var(--line)}
+h2{font-size:19px}
+#close{width:44px}
+#panel{margin-top:10px}
+.option,.result{width:100%;justify-content:flex-start;text-align:left;min-height:60px;border-top:1px solid var(--line);border-radius:0;gap:12px;padding:10px 4px}
+.option svg{color:var(--green)}
+.option span,.result span{flex:1}
+.option small,.result small{display:block}
+label{display:block;font-size:14px;font-weight:600;margin:8px 0;min-width:0;flex:1}
+#panel,form,dialog :is(label,.row,.field,details,input,textarea,button){box-sizing:border-box;min-width:0;max-width:100%}
+input,textarea,.field{display:block;width:100%;border:1px solid #cfdbe4;padding:8px;font-size:16px;margin-top:4px}
+textarea{resize:vertical}
+.field{display:flex;align-items:center}
+.field input{flex:1 1 0;border:0;padding:0;margin:0;min-height:30px}
+#pick input{margin:0;padding:0;max-width:100%;height:100%}
+.range input::-webkit-date-and-time-value{min-width:0;text-align:left}
+.time-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center;margin-top:4px}
+#clock{margin:0;font-variant-numeric:tabular-nums}
+#clearTime{color:var(--green);padding-inline:8px}
+.slots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:8px 0 12px}
+.slots button{padding:0;background:#e6f5f0;color:#006952;font-variant-numeric:tabular-nums}
+.slots button[aria-pressed=true]{background:var(--green);color:white}
+#clock[aria-invalid=true]{border-color:#ac3232}
+#timeError{color:#ac3232;font-size:14px;margin-top:5px}
+.primary{width:100%;margin-top:14px}
+.empty{text-align:center;padding:26px 0;color:var(--sub)}
+#message{position:fixed;bottom:145px;left:50%;transform:translateX(-50%);width:max-content;max-width:90%;color:white;background:var(--ink);padding:10px 16px;border-radius:12px;pointer-events:none}
+@media(max-width:350px){
+header,main,.tools,footer{padding-left:9px;padding-right:9px}
+.date,footer{gap:1px}#pick{font-size:16px}
+.card{font-size:14px;gap:4px;padding-left:10px;padding-right:6px;grid-template-columns:47px 1fr auto 16px}
+footer{font-size:13px}footer button{padding:0 5px}
+dialog{--gutter:12px}.range{display:block}
+}
+#pick{margin:0;flex:0 1 auto;display:grid;place-items:center;min-height:44px}
+footer{gap:1px;padding-inline:10px}
+footer button{white-space:nowrap;min-width:44px;padding-inline:4px}
+#more svg{display:none}
+@media(max-width:370px){
+footer{font-size:13px;padding-inline:8px}
+#copy svg{display:none}
+#add{font-size:14px;padding-inline:7px}
+}
+</style>
+<div id="app">
+<header>
+<div class="row"><h1><i data-icon="calendar"></i>工管表</h1><nav aria-label="檢視"><button id="day">日表</button><button id="week">7 日綜整</button></nav></div>
+<div class="date"><button id="prev" aria-label="上一天" data-icon="left"></button><label id="pick"><span></span><input type="date" aria-label="選擇日期"></label><button id="next" aria-label="下一天" data-icon="right"></button><button id="today">今天</button></div>
+</header>
+<div class="tools"><button id="search"><i data-icon="search"></i>搜尋行程</button><nav aria-label="顯示密度"><button id="compact">緊湊</button><button id="roomy">舒展</button></nav></div>
+<main></main>
+<footer><span>待核定</span><button id="approve">核定</button><button id="copy"><i data-icon="copy"></i>複製 LINE</button><button id="more">更多<i data-icon="dots"></i></button><button id="add"><i data-icon="plus"></i>新增</button></footer>
+</div>
+<dialog><div class="row"><h2 id="heading"></h2><button id="close" aria-label="關閉" data-icon="close"></button></div><div id="panel"></div></dialog>
+<div hidden id="message" role="status"></div>
+<script>
+const $=s=>document.querySelector(s), dlg=$('dialog'), panel=$('#panel')
+const paths={calendar:'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M7 3v4m10-4v4M3 10h18m-13 5 3 3 5-5',left:'M15 5l-7 7 7 7',right:'M9 5l7 7-7 7',down:'M5 9l7 7 7-7',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',copy:'M9 9h12v12H9zM5 15H3V3h12v2',dots:'M5 12h.5m6.5 0h.5m6.5 0h.5',plus:'M12 5v14M5 12h14',close:'M6 6l12 12M18 6 6 18',pin:'M12 22S4 14 4 9a8 8 0 1 1 16 0q0 5-8 13M15 9a3 3 0 1 1-6 0 3 3 0 1 1 6 0',list:'M4 6h16M4 12h16M4 18h10'}
+const icon=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${k==='dots'?3:2}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[k]}"/></svg>`
+document.querySelectorAll('[data-icon]').forEach(el=>el.insertAdjacentHTML('afterbegin',icon(el.dataset.icon)))
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const iso=d=>d.toISOString().slice(0,10), now=new Date(), today=iso(new Date(Date.UTC(now.getFullYear(),now.getMonth(),now.getDate())))
+const shift=(d,n)=>iso(new Date(Date.parse(d)+86400000*n))
+const label=d=>d.slice(0,4)+' 年 '+(+d.slice(5,7))+' 月 '+(+d.slice(8))+' 日 週'+'日一二三四五六'[new Date(d).getUTCDay()]
+let date=today,week=false,roomy=false,expanded=new Set(),timer
+try{roomy=localStorage.getItem('demo.schedule.density')==='roomy'}catch{}
+const events=[],templates=[['09:00','例行晨會','一樓會議室','確認今日進度'],['14:00','場地巡查','活動中心','確認動線與照明']]
+function insert(d,[time,title,place,note,status='NEW']){events.push({id:events.length,d,time,title,place,note,status})}
+;[
+['08:00','例行晨會','一樓會議室','確認今日進度'],
+['09:15','場地動線確認','展覽館・東入口','帶平面圖','更新'],
+['10:00','設備點檢','二樓多功能廳','測試投影與音響'],
+['11:30','午間工作會議','共享空間','移至下週','取消'],
+['13:00','物資清點','北側倉庫','核對清單'],
+['14:30','活動彩排','中央廣場','確認進場順序','更新'],
+['15:45','展區巡查','展覽館・西區','檢查指示牌'],
+['16:30','進度回報','一樓會議室','整理工作紀錄'],
+['17:30','場地復原','中央廣場','回收指示牌']
+].forEach(v=>insert(today,v))
+for(let n=-14;n<=12;n++)if(n){insert(shift(today,n),templates[Math.abs(n)%2]);insert(shift(today,n),['16:00','工作紀錄整理','資料室','彙整巡查照片','更新'])}
+function bySchedule(a,b){
+ return a.d.localeCompare(b.d)||(a.time||'24:00').localeCompare(b.time||'24:00')||a.id-b.id
+}
+function render(){
+ for(const [id,on] of Object.entries({day:!week,week,compact:!roomy,roomy}))$('#'+id).setAttribute('aria-pressed',on)
+ $('#pick span').textContent=label(date)
+ $('#pick input').value=date
+ const main=$('main')
+ main.className=roomy?'relaxed':''
+ main.innerHTML=Array.from({length:week?7:1},(_,i)=>{
+ const d=shift(date,i),items=events.filter(e=>e.d===d).sort(bySchedule)
+ return `<h3>${week?label(d).slice(7):d===today?'今日行程':'當日行程'} <small>${items.length} 筆</small></h3>`+(items.map(card).join('')||'<p class="empty">當天沒有行程</p>')
+ }).join('')
+}
+function card(e){
+ const open=expanded.has(e.id),loc=esc(e.place||'未填地點')
+ return `<article id="event${e.id}" class="${e.status==='取消'?'gray':e.status==='更新'?'blue':''}">
+ <button class="card" data-id="${e.id}" aria-expanded="${open}"><time>${e.time||'待定'}</time><b>${esc(e.title)}</b><span class="tag">${e.status}</span>${icon('down')}${roomy?'<span class="place">'+icon('pin')+loc+'</span>':''}</button>
+ ${open?`<div class="extra">${roomy?'':'<p>地點　'+loc+'</p>'}<p>備註　${esc(e.note||'無')}</p><details><summary>修改歷程</summary><small>${e.status==='更新'?'已調整開始時間':e.status==='取消'?'已取消行程':'已建立行程'}</small></details></div>`:''}</article>`
+}
+$('main').onclick=ev=>{
+ const btn=ev.target.closest('.card');if(!btn)return
+ const id=+btn.dataset.id
+ if(expanded.has(id))expanded.delete(id);else expanded.add(id)
+ btn.parentElement.outerHTML=card(events[id])
+ $('#event'+id+' button').focus({preventScroll:true})
+}
+function go(d,w=week){date=d;week=w;expanded.clear();render();scrollTo(0,0)}
+$('#prev').onclick=()=>go(shift(date,-1))
+$('#next').onclick=()=>go(shift(date,1))
+$('#today').onclick=()=>go(today)
+$('#pick input').onchange=e=>{if(e.target.value)go(e.target.value)}
+$('#pick input').onclick=e=>e.target.showPicker?.()
+$('#day').onclick=()=>go(date,false)
+$('#week').onclick=()=>go(date,true)
+function density(v){roomy=v;try{localStorage.setItem('demo.schedule.density',v?'roomy':'compact')}catch{}render()}
+$('#compact').onclick=()=>density(false)
+$('#roomy').onclick=()=>density(true)
+function sheet(title,html){
+ $('#heading').textContent=title;panel.innerHTML=html
+ if(!dlg.open)dlg.showModal()
+ dlg.scrollTop=0
+}
+dlg.setAttribute('aria-labelledby','heading')
+$('#close').onclick=()=>dlg.close()
+function notice(s){dlg.close();clearTimeout(timer);$('#message').hidden=false;$('#message').textContent=s;timer=setTimeout(()=>$('#message').hidden=true,2200)}
+function jump(e){dlg.close();go(e.d,false);expanded.add(e.id);render();const el=$('#event'+e.id);el.scrollIntoView({block:'center'});el.querySelector('button').focus({preventScroll:true})}
+function menu(title,rows){
+ sheet(title,rows.map(([name,sub,k])=>`<button class="option">${icon(k)}<span>${esc(name)}<small>${esc(sub)}</small></span>${icon('right')}</button>`).join(''))
+ panel.querySelectorAll('button').forEach((b,i)=>b.onclick=rows[i][3])
+}
+$('#search').onclick=()=>{
+ sheet('搜尋行程',`<div class="field">${icon('search')}<input id="q" type="search" aria-label="搜尋關鍵字" placeholder="標題、地點或備註"></div>
+ <details><summary>進階篩選</summary><div class="row range"><label>開始日期<input id="from" type="date" value="${date}"></label><label>結束日期<input id="to" type="date" value="${shift(date,6)}"></label></div><div class="row"><button id="past">過去 30 天</button><button id="reset">目前 7 天</button></div></details>
+ <small id="scope"></small><div id="results" aria-live="polite"></div>`)
+ const q=$('#q'),from=$('#from'),to=$('#to')
+ function find(){
+ const s=q.value.trim().toLowerCase(),a=from.value,b=to.value
+ $('#scope').textContent=a+' ～ '+b
+ const hits=events.filter(e=>e.d>=a&&e.d<=b&&[e.title,e.note,e.place].some(v=>v.toLowerCase().includes(s))).sort(bySchedule)
+ const msg=!a||!b||a>b?'請確認日期範圍':!s?'輸入關鍵字搜尋':!hits.length?'查無行程，請換個關鍵字或日期':''
+ $('#results').innerHTML=msg?'<p class="empty">'+msg+'</p>':hits.map((e,i)=>(hits[i-1]?.d!==e.d?'<h3>'+label(e.d)+'</h3>':'')+`<button class="result" data-id="${e.id}"><time>${e.time||'待定'}</time><span>${esc(e.title)}<small>${esc(e.place||'未填地點')}</small></span>${icon('right')}</button>`).join('')
+ }
+ panel.oninput=find
+ $('#past').onclick=()=>{from.value=shift(today,-30);to.value=shift(today,-1);find()}
+ $('#reset').onclick=()=>{from.value=date;to.value=shift(date,6);find()}
+ $('#results').onclick=ev=>{const b=ev.target.closest('button');if(b)jump(events[+b.dataset.id])}
+ find();q.focus()
+}
+dlg.onclose=()=>panel.oninput=null
+function parseTime(value){
+ const raw=value.trim()
+ if(!raw)return ''
+ const parts=/^([01][0-9]|2[0-3]):?([0-5][0-9])$/.exec(raw)
+ return parts?parts[1]+':'+parts[2]:null
+}
+function form(template,v=['','','','']){
+ sheet(template?'新增常用行程':'新增行程',`<small>${template?'只建立範本，不加入當日':label(date)}・僅供預覽</small><form>
+ <label>標題<input required maxlength="60" value="${esc(v[1])}"></label>
+ <label for="clock">時間 <small>選填・24 小時制</small></label>
+ <div class="time-row">
+  <input id="clock" type="text" inputmode="numeric" autocomplete="off" placeholder="0830 或 08:30" aria-describedby="timeError" value="${esc(v[0])}">
+  <button type="button" id="clearTime">清空</button>
+ </div>
+ <p id="timeError" role="alert" hidden>請輸入 0000～2359，例如 0830 或 08:30。</p>
+ <div class="slots" role="group" aria-label="快速帶入時間">
+  ${['08:00','10:00','13:30','15:00'].map(t=>'<button type="button">'+t+'</button>').join('')}
+ </div>
+ <label>地點<input value="${esc(v[2])}"></label><label>備註<textarea rows="2">${esc(v[3])}</textarea></label>
+ <button class="primary">${template?'儲存範本':'加入當日'}</button></form>`)
+ const clock=$('#clock'),error=$('#timeError'),slots=panel.querySelectorAll('.slots button')
+ function sync(){
+  error.hidden=true
+  clock.removeAttribute('aria-invalid')
+  const time=parseTime(clock.value)
+  slots.forEach(btn=>btn.setAttribute('aria-pressed',btn.textContent===time))
+ }
+ clock.oninput=sync
+ $('#clearTime').onclick=()=>{clock.value='';sync()}
+ slots.forEach(btn=>btn.onclick=()=>{clock.value=btn.textContent;sync()})
+ sync()
+ $('form').onsubmit=ev=>{
+ ev.preventDefault()
+ const [title,raw,place,note]=Array.from(panel.querySelectorAll('input,textarea'),el=>el.value.trim())
+ if(!title){$('form input').focus();return}
+ const time=parseTime(raw)
+ if(time===null){
+  error.hidden=false
+  clock.setAttribute('aria-invalid','true')
+  clock.focus()
+  return
+ }
+ const values=[time,title,place,note]
+ if(template){templates.push(values);notice('已建立預覽範本')}else{insert(date,values);jump(events.at(-1))}
+ }
+}
+$('#add').onclick=()=>menu('新增',[
+ ['新增行程',label(date),'plus',()=>form(false)],
+ ['套用常用行程','選範本後可修改','list',()=>menu('套用常用行程',templates.map(v=>[v[1],(v[0]||'待定')+' '+v[2],'calendar',()=>form(false,v)]))],
+ ['新增常用行程','只建立範本，不加入當日','calendar',()=>form(true)]])
+const preview=name=>sheet(name,`<p>僅供預覽，不會執行操作。</p><button class="primary" onclick="dlg.close()">知道了</button>`)
+$('#approve').onclick=()=>preview('核定')
+$('#copy').onclick=()=>preview('複製 LINE')
+$('#more').onclick=()=>menu('更多',['分享','列印 PDF','下載','LINE 全文'].map(n=>[n,'','list',()=>preview(n)]))
+render()
+</script>
+</html>
+
