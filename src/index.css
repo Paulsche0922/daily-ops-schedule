@@ -9,17 +9,17 @@
     color-scheme: light;
 
     /* Precision Dispatch Slate tokens (Daylight default) */
-    --o-canvas: #eef2f5;
+    --o-canvas: #f2f6f7;
     --o-surface: #ffffff;
     --o-surface-alt: #f5f8fa;
     --o-ink: #0e2233;
     --o-ink-soft: #435769;
-    --o-muted: #64788a;
+    --o-muted: #526a79;
     --o-line: #d6e0e7;
     --o-line-soft: #e6edf2;
     --o-head: #0e2233;
     --o-head-ink: #f4f8fb;
-    --o-head-muted: #9eb3c4;
+    --o-head-muted: #c0d6df;
     --o-head-pill: rgba(255, 255, 255, 0.12);
     --o-signal: #0b7a63;
     --o-signal-hover: #086350;
@@ -47,12 +47,12 @@
     --o-surface-alt: #17293b;
     --o-ink: #e8f0f6;
     --o-ink-soft: #b2c5d6;
-    --o-muted: #8099af;
+    --o-muted: #a7bbce;
     --o-line: #23384d;
     --o-line-soft: #1b2f42;
     --o-head: #08111a;
     --o-head-ink: #f0f6fa;
-    --o-head-muted: #8aa3b8;
+    --o-head-muted: #b4c9da;
     --o-head-pill: rgba(255, 255, 255, 0.1);
     --o-signal: #2dd4a7;
     --o-signal-hover: #52e2bb;
@@ -274,9 +274,10 @@ html.reorder-dragging {
 
 /* Unified Command Header */
 .ops-head {
-  background: var(--o-head);
+  background-color: var(--o-head);
+  background-image: radial-gradient(ellipse at 92% 0%, #117d7745, transparent 67%);
   color: var(--o-head-ink);
-  padding: 12px 14px 11px;
+  padding: 16px 18px;
   border-radius: 16px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   display: flex;
@@ -297,7 +298,7 @@ html.reorder-dragging {
 }
 .ops-head-brand h1 {
   margin: 0;
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 800;
   letter-spacing: 0.01em;
   line-height: 1.15;
@@ -307,7 +308,7 @@ html.reorder-dragging {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--o-head-muted);
   cursor: pointer;
@@ -392,7 +393,8 @@ html.reorder-dragging {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
+  scroll-snap-type: x proximity;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
@@ -403,8 +405,8 @@ html.reorder-dragging {
 }
 .ops-day {
   appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.065);
   color: var(--o-head-muted);
   border-radius: 10px;
   padding: 5px 8px;
@@ -416,20 +418,21 @@ html.reorder-dragging {
   justify-content: center;
   gap: 1px;
   cursor: pointer;
-  flex: none;
+  flex: 1 0 44px;
+  scroll-snap-align: start;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 .ops-day:hover {
   background: rgba(255, 255, 255, 0.12);
 }
 .ops-day .w {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.1;
 }
 .ops-day .d {
   font-family: var(--o-mono);
-  font-size: 14px;
+  font-size: 17px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
@@ -458,13 +461,13 @@ html.reorder-dragging {
 }
 .ops-day[aria-pressed="true"],
 .ops-day[aria-current="date"] {
-  background: #ffffff;
-  border-color: #ffffff;
+  background: #81efce;
+  border-color: #81efce;
   color: #0e2233;
 }
 .ops-day[aria-pressed="true"] .w,
 .ops-day[aria-current="date"] .w {
-  color: #0b7a63;
+  color: #0b5149;
   font-weight: 700;
 }
 .ops-day-nav {
@@ -472,7 +475,7 @@ html.reorder-dragging {
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.06);
   color: #dbe8f2;
-  width: 34px;
+  width: 44px;
   min-block-size: 48px;
   border-radius: 10px;
   display: none;
@@ -689,7 +692,7 @@ html.reorder-dragging {
   outline: 0;
   background: transparent;
   color: var(--o-ink);
-  font-size: 14px;
+  font-size: 16px;
   min-block-size: 40px;
 }
 .ops-search-field input::placeholder {
@@ -738,7 +741,7 @@ html.reorder-dragging {
   font-size: 12.5px;
   font-weight: 700;
   padding: 0 11px;
-  min-block-size: 36px;
+  min-block-size: 40px;
   border-radius: 99px;
   cursor: pointer;
   display: inline-flex;
@@ -748,9 +751,9 @@ html.reorder-dragging {
 }
 .ops-chip .n {
   font-family: var(--o-mono);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
-  opacity: 0.72;
+  opacity: 0.9;
 }
 .ops-chip[aria-pressed="true"] {
   background: var(--o-ink);
@@ -818,7 +821,7 @@ html.reorder-dragging {
   padding: 8px 13px;
   background: var(--o-surface-alt);
   border-bottom: 1px solid var(--o-line);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 800;
   color: var(--o-ink-soft);
   letter-spacing: 0.04em;
@@ -826,7 +829,7 @@ html.reorder-dragging {
 }
 .ops-sec-head-count {
   font-family: var(--o-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--o-muted);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -887,7 +890,7 @@ html.reorder-dragging {
   padding: 11px 12px;
   min-height: 54px;
   display: grid;
-  grid-template-columns: 58px minmax(0, 1fr) auto;
+  grid-template-columns: 65px minmax(0, 1fr) auto;
   gap: 11px;
   align-items: start;
   cursor: pointer;
@@ -925,7 +928,7 @@ html.reorder-dragging {
   border-right-color: rgba(255, 255, 255, 0.24);
 }
 .ops-time-s {
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 700;
   color: var(--o-signal-ink);
   white-space: nowrap;
@@ -944,7 +947,7 @@ html.reorder-dragging {
   color: #fda4af;
 }
 .ops-time-e {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--o-muted);
   margin-top: 2px;
   white-space: nowrap;
@@ -973,7 +976,7 @@ html.reorder-dragging {
   gap: 5px 6px;
 }
 .ops-title {
-  font-size: 14.5px;
+  font-size: 15.5px;
   font-weight: 700;
   line-height: 1.35;
   word-break: break-word;
@@ -1054,7 +1057,7 @@ html.reorder-dragging {
 
 .ops-sub {
   margin-top: 3px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--o-muted);
   display: flex;
   flex-wrap: wrap;
@@ -1261,9 +1264,9 @@ html.reorder-dragging {
 /* Empty State */
 .ops-empty {
   background: var(--o-surface);
-  border: 1.5px dashed var(--o-line);
+  border: 1px solid var(--o-line);
   border-radius: 14px;
-  padding: 34px 20px;
+  padding: clamp(28px, 5vw, 60px) 16px;
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -1271,24 +1274,21 @@ html.reorder-dragging {
   gap: 10px;
 }
 .ops-empty-ico {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
-  background: var(--o-signal-soft);
+  min-height: 56px;
   color: var(--o-signal-ink);
   display: grid;
   place-items: center;
 }
 .ops-empty h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: 19px;
   font-weight: 800;
 }
 .ops-empty p {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--o-muted);
-  max-width: 30ch;
+  max-width: 26em;
 }
 .ops-btn-primary {
   appearance: none;
@@ -1561,6 +1561,72 @@ html.reorder-dragging {
   background: #0e2233;
   color: #f8fafc;
   border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+/* Calendar, day periods and repeated controls */
+.ops-day[aria-current="date"] .dot.ok { background: #046354; }
+.ops-day[aria-current="date"] .dot.rnw { background: #92400e; }
+.ops-head :focus-visible { outline-color: #81efce; }
+.ops-day-nav:hover, .ops-btn-sec:hover { border-color: var(--o-signal); }
+.ops-day:focus-visible { outline-offset: -3px; }
+.ops-day[aria-current="date"]:focus-visible { outline-color: #064e45; }
+.ops-period {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--o-ink);
+}
+.ops-period svg { color: var(--o-signal); }
+.ops-period[data-period="afternoon"] svg,
+.ops-period[data-period="tbd"] svg { color: var(--o-amber); }
+.ops-period[data-period="evening"] svg { color: var(--o-meeting); }
+.ops-quick-btn svg { color: var(--o-signal-ink); }
+.ops-quick-grid {
+  background: var(--o-surface);
+  border: 1px solid var(--o-line);
+  border-radius: 12px;
+  padding: 4px;
+  gap: 0;
+}
+.ops-quick-grid .ops-quick-btn {
+  border: 0;
+  border-radius: 8px;
+  gap: 12px;
+  min-height: 44px;
+}
+.ops-filters .ops-chip { flex: auto; justify-content: center; padding-inline: 8px; }
+.ops-search-field input::placeholder { font-size: 14px; }
+.ops-meta-band .ops-btn-primary, .ops-meta-band .ops-meta-cta { min-height: 44px; }
+.ops-density button, .ops-theme-btn, .ops-segment button, .ops-dock-btn { min-block-size: 44px; }
+.ops-theme-btn { width: 44px; }
+@media screen and (min-width: 960px) {
+  .ops-board, .ops-main, .ops-sidebar { gap: 16px; }
+  .ops-head-brand h1 { font-size: 23px; }
+  .ops-layout:not(.is-week) { grid-template-columns: 296px minmax(0, 1fr); gap: 20px; }
+  .ops-meta-band { padding: 15px; gap: 12px; }
+  .ops-toolbar { gap: 10px; }
+}
+@media screen and (max-width: 767px) {
+  .ops-head { padding-block: 12px; }
+  .ops-dock-btn { min-width: 44px; }
+  .ops-today-jump { padding-inline: 8px; }
+  .ops-head-brand h1 { font-size: 17px; }
+  .ops-day {
+    flex-basis: calc((100% + 4px) / var(--dates-visible, 5) - 4px);
+    min-width: 44px;
+    padding-inline: 3px;
+  }
+  .ops-chip { min-height: 44px; }
+  .ops-search-field input { min-width: 0; }
+  .ops-empty p { max-width: 18em; }
+}
+@media (min-width: 410px) and (max-width: 479px) { .ops-datestrip { --dates-visible: 6; } }
+@media (min-width: 480px) and (max-width: 767px) { .ops-datestrip { --dates-visible: 7; } }
+@media (max-width: 359px) {
+  .ops-datestrip { --dates-visible: 4; }
+  .ops-head-brand img { display: none; }
+  .ops-filters .ops-chip { padding-inline: 6px; }
+  .ops-empty .ops-btn-sec, .ops-empty .ops-btn-primary { padding-inline: 9px; }
 }
 
 /* Mobile Layout Adjustments */

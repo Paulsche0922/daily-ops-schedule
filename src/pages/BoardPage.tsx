@@ -9,7 +9,6 @@ import 'dayjs/locale/zh-tw';
 import {
   ArrowRight,
   ArrowUpDown,
-  CalendarDays,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -34,6 +33,7 @@ import {
   SlidersHorizontal,
   Star,
   Sun,
+  Sunrise,
   Trash2,
   Undo2,
   X,
@@ -129,6 +129,18 @@ interface BoardPageProps {
 }
 
 const isHHMM = (t: string) => /^\d{4}$/.test(t);
+
+const periodIcons = { morning: Sunrise, afternoon: Sun, evening: Moon, tbd: Clock };
+
+function PeriodLabel({ section }: { section: DaySection }) {
+  const Icon = periodIcons[section];
+  return (
+    <span className="ops-period" data-period={section}>
+      <Icon size={17} aria-hidden="true" />
+      {SECTION_META[section].label}
+    </span>
+  );
+}
 
 export const BoardPage: React.FC<BoardPageProps> = ({
   selectedDate,
@@ -260,7 +272,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
     if (!strip) return;
     const idx = stripDates.indexOf(selectedDate);
     if (idx <= 2) {
-      strip.scrollTo({ left: 0, behavior: 'smooth' });
+      strip.scrollTo({ left: 0, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
       return;
     }
     const targetBtn = strip.querySelector<HTMLButtonElement>(`[data-date="${selectedDate}"]`);
@@ -974,9 +986,13 @@ export const BoardPage: React.FC<BoardPageProps> = ({
           <div className="ops-head-brand">
             <img src="./favicon.svg" alt="" className="h-8 w-8 shrink-0 rounded-lg shadow-sm md:hidden" aria-hidden="true" />
             <div className="min-w-0">
-              <h1 className="truncate">每日工管表</h1>
+              <h1 className="truncate">
+                <span className="md:hidden">每日工管表</span>
+                <span className="hidden md:inline">{dayjs(selectedDate).format('M 月 D 日')}・週{dayjs(selectedDate).format('dd')}</span>
+              </h1>
               <label className="ops-date-picker">
-                <span>{dayjs(selectedDate).format('YYYY 年 M 月 D 日（週dd）')}</span>
+                <span className="md:hidden">{dayjs(selectedDate).format('YYYY/M/D 週dd')}</span>
+                <span className="hidden md:inline">{dayjs(selectedDate).format('YYYY 年')} · 選擇日期</span>
                 <ChevronDown size={13} aria-hidden="true" />
                 <input
                   id="board-date"
@@ -1054,6 +1070,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                   key={d}
                   type="button"
                   data-date={d}
+                  aria-label={dayjs(d).format('YYYY 年 M 月 D 日 週dd') + (isToday ? '，今日' : '')}
                   onClick={() => onChangeDate(d)}
                   aria-current={sel ? 'date' : undefined}
                   className="ops-day"
@@ -1106,7 +1123,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                 ) : approvalView.state === 'renew' ? (
                   <span className="ops-status-pill renew">
                     <ShieldAlert size={13} strokeWidth={2.4} aria-hidden="true" />
-                    RENEW 異動中
+                    核定後有異動
                   </span>
                 ) : (
                   <span className="ops-status-pill open">
@@ -1169,7 +1186,8 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                     type="search"
                     value={keyword}
                     onChange={(e) => setKeyword(e.target.value)}
-                    placeholder="搜尋標題、地點、車號、人員"
+                    aria-label="搜尋標題、地點、車號、人員"
+                    placeholder="搜尋行程或人員"
                     autoCorrect="off"
                     spellCheck={false}
                   />
@@ -1397,7 +1415,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                               : 'border-[var(--o-line)]'
                           }`}
                         >
-                          <span>{SECTION_META[sec].label}</span>
+                          <PeriodLabel section={sec} />
                           <span className="ops-sec-head-count">
                             {isDropTarget ? '放開移到這裡' : <><NumberFlow value={count} /> 筆</>}
                           </span>
@@ -1475,21 +1493,40 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                 ) : sections.length === 0 ? (
                   <div className="ops-empty">
                     <div className="ops-empty-ico" aria-hidden="true">
-                      <CalendarDays size={22} strokeWidth={2} />
+                      {displayItems.length > 0 ? <Search size={30} /> : (
+                        <svg width="108" height="80" viewBox="0 0 108 80" fill="none">
+                          <ellipse cx="53" cy="70" rx="43" ry="5" fill="var(--o-line-soft)" />
+                          <g transform="rotate(-7 51 40)">
+                            <rect x="19" y="12" width="65" height="56" rx="10" fill="var(--o-surface)" stroke="var(--o-signal)" strokeWidth="2" />
+                            <path d="M19 29v-7q0-10 10-10h45q10 0 10 10v7Z" fill="var(--o-signal)" />
+                            <path d="M34 7v11M69 7v11" stroke="var(--o-ink)" strokeWidth="4" strokeLinecap="round" />
+                            <text x="51" y="57" textAnchor="middle" fontSize="27" fontWeight="800" fill="var(--o-ink)">{dayjs(selectedDate).format('DD')}</text>
+                          </g>
+                          <circle cx="83" cy="56" r="15" fill="var(--o-signal)" stroke="var(--o-surface)" strokeWidth="3" />
+                          <path d="M77 56h12m-6-6v12" stroke="var(--o-signal-on)" strokeWidth="2.5" strokeLinecap="round" />
+                        </svg>
+                      )}
                     </div>
                     <h3>{displayItems.length > 0 ? '沒有符合條件的行程' : '本日尚無行程'}</h3>
                     <p>
                       {displayItems.length > 0
-                        ? '清除關鍵字或切換回「全部」檢視所有項目。'
-                        : '可直接帶入前一日或過去 30 天內的任一日期行程，保留目標既有項目且不帶核定狀態。'}
+                        ? '試試其他關鍵字，或清除篩選查看整天的行程。'
+                        : '可新增行程，或從其他日期複製。複製後需重新核定。'}
                     </p>
-                    {displayItems.length === 0 && (
+                    {displayItems.length > 0 ? (
+                      <button type="button" className="ops-btn-sec print:hidden" onClick={() => {
+                        setKeyword('');
+                        setKindFilter('all');
+                      }}>
+                        清除篩選
+                      </button>
+                    ) : (
                       <div className="mt-1 flex flex-wrap justify-center gap-2 print:hidden">
-                        <button type="button" onClick={openCopy} className="ops-btn-primary">
-                          從其他日期複製
+                        <button type="button" onClick={openNew} className="ops-btn-primary">
+                          <Plus size={16} aria-hidden="true" />新增行程
                         </button>
-                        <button type="button" onClick={openNew} className="ops-btn-sec">
-                          新增行程
+                        <button type="button" onClick={openCopy} className="ops-btn-sec">
+                          <Copy size={15} aria-hidden="true" />從其他日期複製
                         </button>
                       </div>
                     )}
@@ -1498,7 +1535,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
                   sections.map(({ sec, list }) => (
                     <section key={sec} className="ops-section">
                       <h2 className="ops-sec-head is-sticky">
-                        <span>{SECTION_META[sec].label}</span>
+                        <PeriodLabel section={sec} />
                         <span className="ops-sec-head-count"><NumberFlow value={list.length} /> 筆</span>
                       </h2>
                       {list.map((it, idx) => {
@@ -1560,7 +1597,7 @@ export const BoardPage: React.FC<BoardPageProps> = ({
             <>
               <span className="ops-dock-status">
                 {approvalView.state === 'renew'
-                  ? `RENEW 異動中（${renewSummaryParts.join('、') || '順序異動'}）`
+                  ? `核定後有異動（${renewSummaryParts.join('、') || '順序異動'}）`
                   : approvalView.state === 'approved'
                     ? '當下版本已核定'
                     : '待核定草稿'}
